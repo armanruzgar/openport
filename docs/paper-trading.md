@@ -5239,7 +5239,7 @@ A corrupt or torn journal loads its account read-only at the last verified
 transaction, and its writes return 409 `ACCOUNT_DAMAGED` (see
 [Journal, recovery and failure handling](#journal-recovery-and-failure-handling)); a locked or
 unwritable journal disables its account's writes with 503 `TRADING_UNAVAILABLE`,
-as does a corrupt one under a reproducible `--run-input` run. Either way status
+as does a corrupt one under `--provider replay`, whose runs are reproducible. Either way status
 gives the reason, and other accounts carry on. Journals are never overwritten or silently replaced by an ephemeral
 account. A runtime journal failure preserves the last committed account and
 requires operator recovery. The Docker image journals in `/var/lib/openport`,

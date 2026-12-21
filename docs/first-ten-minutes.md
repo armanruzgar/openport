@@ -3,7 +3,9 @@
 This walk-through starts a simulated trading day, takes a prop-style evaluation on it,
 passes the evaluation with one trade and reads that trade in the journal. It needs no
 market data, no key and no open market: the demo market generates its prices on your
-machine. Everything is simulated, and a pass on generated prices is practice.
+machine. Everything is simulated, and a pass on generated prices is practice. The live
+feed in the header may show errors meanwhile: the default one, Cboe, has refused openport's
+requests since 20 November 2026, and this walk-through does not use it.
 
 ## 1. Start OpenPort
 

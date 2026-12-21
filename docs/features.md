@@ -555,8 +555,9 @@ scale hints and errors. [Certification](providers.md#live-certification-reports)
   Status shows per-underlying feed health, sessions, queue/analytics timings and
   local volatility history. Cboe's holiday schedule is read daily; market-wide
   breakers model S&P 500 drops of 7%, 13% and 20% with halt/resume banners.
-- Cboe delayed, Databento, Massive, ThetaData, Tradier, tastytrade, Charles Schwab,
-  Alpaca (equity and ETF options only) and Interactive Brokers supply data. A second
+- Databento, Massive, ThetaData, Tradier, tastytrade, Charles Schwab, Alpaca (equity and
+  ETF options only) and Interactive Brokers supply data. So does Cboe's delayed feed, the
+  default, but it has refused openport's requests since 20 November 2026. A second
   provider can take over an underlying while the first is stale or failing, labelled
   as fallback and delayed; fills name the feed that priced them.
   Except for Cboe, adapters have sample-response tests but have not been run live
@@ -575,8 +576,9 @@ scale hints and errors. [Certification](providers.md#live-certification-reports)
 ## What OpenPort does not do
 
 - **Bundle real-time option data.** OPRA quotes need a paid, licensed feed that the
-  project cannot bundle or redistribute. Bring a provider; the free Cboe feed is
-  15-minute delayed and suitable for practice. [Providers](configuration.md#providers).
+  project cannot bundle or redistribute. Bring a provider, or practise on the demo
+  market: the free 15-minute delayed Cboe feed has refused openport's requests since
+  20 November 2026. [Providers](configuration.md#providers).
 - **Include years of historical option data.** Historical OPRA data is licensed.
   Use recorded sessions, generated scenarios or local Databento/ThetaData imports
   with your own access. [Historical imports](runtime.md#importing-a-historical-day).

@@ -163,8 +163,9 @@ supported and cause no release request.
 ## Command-line validation
 
 `openportd` defaults to Cboe delayed data for SPX, SPY, QQQ, IWM and DIA, as does
-the Docker image. `--symbols` replaces that subscription. At revision 3 and later,
-the demo feed uses SPX, SPY, QQQ, XSP, NDX, RUT and VIX. On a polled feed (Cboe,
+the Docker image. Cboe has refused openport's requests (HTTP 403) since 20 November 2026,
+so that default supplies no quotes at present; `--provider` names another feed.
+`--symbols` replaces the subscription. At revision 3 and later, the demo feed uses SPX, SPY, QQQ, XSP, NDX, RUT and VIX. On a polled feed (Cboe,
 Tradier, Massive, ThetaData, Schwab, Alpaca, Interactive Brokers) an admin can add an
 underlying while openportd runs, and remove one added that way
 ([`POST /api/underlyings`](api.md#subscribing-while-running), or the terminal's symbol
@@ -500,7 +501,7 @@ recording fields are added for them.
 
 ```sh
 ./build/apps/openportd --provider tradier --symbols SPX,SPY --expiries 2 --window 0.05 \
-  --fallback-provider cboe --fallback-seconds 45
+  --fallback-provider massive --fallback-seconds 45
 ```
 
 The backup takes its own options from `--fallback-option KEY=VALUE` and its key from
@@ -519,7 +520,7 @@ underlying. A streaming feed that does not report its own health, such as Databe
 proves itself with quotes, as it does to the engine. The backup starts at the first
 switch and then keeps running. No underlying moves onto a backup that could not start
 or reports `error` or `stopped`; it stays on the main feed, whose status message adds
-`fallback cboe unavailable: ...`. An underlying returns to the main feed once that
+`fallback massive unavailable: ...`. An underlying returns to the main feed once that
 feed has been fresh, without an error, for `--fallback-seconds`, so a flapping feed
 stays on the backup.
 
@@ -533,15 +534,15 @@ previous, aging quotes until its first complete snapshot (or, for a stream, its 
 healthy status) vouches for its chain; then they are cleared without a market time.
 
 While the backup supplies an underlying, its health is `delayed` at best, never
-`live`, with a message such as `fallback cboe: Cboe delayed; primary tradier error`.
+`live`, with a message such as `fallback massive: massive SPX: delayed, …; primary tradier error`.
 `GET /api/status` lists the fallback under `provider.fallback` and each underlying's
-`feed` and `fallback` flag; the terminal's header shows a `fallback · cboe` badge and
+`feed` and `fallback` flag; the terminal's header shows a `fallback · massive` badge and
 Status lists the feed per underlying. Paper trading keeps every freshness check: quotes
 keep their own market times, so a delayed backup behind a real-time main feed leaves
 orders waiting, and every fill records the feed that priced it (`feed` in
 `GET /api/fills`, the order views and the journal).
 
-Recordings name both feeds in their provider (`tradier+cboe`) and keep the
+Recordings name both feeds in their provider (`tradier+massive`) and keep the
 status messages, but not the per-quote feed. `openport-probe` takes one provider.
 
 ## Chain volume and liquidity
@@ -707,7 +708,7 @@ provider responses or recordings. Provider licensing still applies.
 Record any provider before the engine's coalescing queue:
 
 ```sh
-./build/apps/openportd --provider cboe --symbols SPX,SPY --record session.oprec
+./build/apps/openportd --provider tradier --symbols SPX,SPY --record session.oprec
 ./build/apps/openportd --provider replay --symbols SPX \
   --option file=session.oprec --option speed=10 --option loop=off
 ./build/apps/openport-probe replay SPX --option file=session.oprec --option speed=max --analyze
@@ -1504,8 +1505,9 @@ The chart on Trade reads `GET /api/underlyings/{symbol}/candles` from two source
   parity, at the option data's market time. Delayed feeds therefore land on the
   minute the price was traded, not the minute it arrived, and an index frozen at its
   close adds nothing overnight while its parity spot moves with the global session.
-- **Cboe's free chart files.** `openportd` fetches the latest regular session's
-  one-minute bars (every minute while a session is open or just closed, every 15
+- **Cboe's free chart files.** Cboe refuses these too at present (HTTP 403, since
+  20 November 2026), which leaves the engine's spot. `openportd` fetches the latest
+  regular session's one-minute bars (every minute while a session is open or just closed, every 15
   minutes otherwise) and the daily history (hourly) for each symbol. An official
   minute replaces a sampled one and later samples never change it. Cboe labels a
   minute bar by the minute it closes; OpenPort keys bars by the minute they open.
@@ -1609,7 +1611,9 @@ notices set out. The market-wide circuit breakers are modelled (see
 provider here reports them. Trading sessions do not change option settlement or expiry
 times.
 
-The Cboe adapter polls the CDN files (`cdn-api.cboe.com/api/global/delayed_quotes/options/`)
+Cboe has refused every openport request with HTTP 403 since 20 November 2026; this is how
+its adapter works when it is answered. It polls the CDN files
+(`cdn-api.cboe.com/api/global/delayed_quotes/options/`)
 every 15 seconds. Cboe moved them there from `cdn.cboe.com` in September 2026: the old
 host served them stale from 2026-09-23, then redirected. The HTTP client follows
 redirects (up to five, never from https to http, and without the Authorization header

@@ -4,6 +4,10 @@ Providers, command-line flags, terminal settings and who may write.
 
 ## Providers
 
+Cboe, the default, has refused every openport request with HTTP 403 since 20 November
+2026, so it supplies no quotes at present. Use the demo market, which needs no key, or
+another provider below.
+
 | Provider | `--provider` | Data | Key |
 | --- | --- | --- | --- |
 | Cboe delayed | `cboe` (default) | 15-minute delayed chain snapshots for US index and equity options, with session volume, open interest and Cboe's Greeks, polled every 15 s from Cboe's data files, or about once a minute from its quote pages when the files fall behind | none |

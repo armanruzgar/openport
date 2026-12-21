@@ -235,7 +235,9 @@ nothing. `DELETE /api/earnings/imported` removes them all.
 
 ## Comparing with published indices
 
-On a machine with network access, run an unrestricted SPX chain during the session:
+On a machine with network access, run an unrestricted SPX chain during the session.
+Both the chain and the index files come from Cboe, which has refused openport's requests
+since 20 November 2026, so the comparison cannot run while that lasts:
 
 ```bash
 ./build/apps/openport-probe cboe SPX --compare-mfiv --seconds 900

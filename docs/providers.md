@@ -431,7 +431,7 @@ inside your workspace to keep the recording, account and candle files together:
 
 ```sh
 mkdir -p var/provider-check
-./build/apps/openportd --provider cboe --symbols SPX,SPY \
+./build/apps/openportd --provider tradier --symbols SPX,SPY \
   --paper-journal var/provider-check/paper.jsonl \
   --candle-dir var/provider-check/candles --no-history --no-cboe-holidays \
   --record-dir var/provider-check/recordings --web-root web/dist

@@ -115,7 +115,7 @@ names, so list one there to keep it. A recording (`--record`, `--record-dir`) ke
 underlyings it started with, as its header names them: an added one's events reach the
 engine but not the file, so every replay of a recorded day plays a fixed set. Its
 minute and daily chart history is fetched from Cboe as for the others, but dividend
-imports (`--dividends massive`) and published settlement values (`--cboe-soq`) cover
+imports (`--dividends massive`) and published settlement values (`--am-settlement cboe`) cover
 only those openportd started with. `Client.underlyings()`, `subscribe(symbol)` and
 `unsubscribe(symbol)` call these routes, and the terminal's symbol search (Ctrl/Cmd+K)
 offers to subscribe to a symbol it does not find.

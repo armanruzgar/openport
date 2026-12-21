@@ -2,10 +2,21 @@
 
 [![CI](https://github.com/armanruzgar/openport/actions/workflows/ci.yml/badge.svg)](https://github.com/armanruzgar/openport/actions/workflows/ci.yml)
 
-[![OpenPort, the open-source options trading simulator: practise prop-style evaluations on real option chains, with analytics you can check](site/social-preview.png)](https://openport.markets/)
+[![OpenPort, the open-source options trading simulator: practise prop-style evaluations on option chains, with analytics you can check](site/social-preview.png)](https://openport.markets/)
+
+> **This page and `docs/` describe openport 0.6.0.** Homebrew and Docker install the
+> newest version on the [releases page](https://github.com/armanruzgar/openport/releases),
+> which is 0.5.1 until 0.6.0 is listed there. `openportd --version` prints the version you
+> have (with Docker, `docker run --rm ghcr.io/armanruzgar/openport --version`);
+> 0.5.1's documentation is [at its tag](https://github.com/armanruzgar/openport/tree/v0.5.1).
+>
+> **Cboe's free feed does not work at present.** Since 20 November 2026 Cboe has refused
+> every openport request with HTTP 403, so the default feed shows no quotes. Start on the
+> [demo market](docs/first-ten-minutes.md), whose simulated prices need no data and no
+> key, or connect [another provider](#providers).
 
 Self-hosted options analytics and a trading simulator on your own market data. Plug in
-the provider you already pay for, or start with Cboe's free delayed quotes, and get a
+the provider you already pay for, or start on the simulated demo market, and get a
 live web terminal: option chains with implied volatility and Greeks computed by OpenPort
 itself, smiles and term structure, gamma, vanna, delta, charm and vomma exposure maps,
 and paper accounts that trade those chains under prop-firm evaluation rules, with
@@ -21,7 +32,7 @@ notifications, which send the selected paper trading events to your channels.
 from the SPX chart to an order ticket on a simulated day. Or start it locally in one
 command with the [quick start](#quick-start).
 
-![The Trade page: SPX five-minute candles and the option chain on Cboe's delayed data](docs/screenshots/trade-dark.png)
+![The Trade page: SPX five-minute candles and the option chain on the demo market's simulated prices](docs/screenshots/trade-dark.png)
 
 | Volatility (light theme) | Exposure |
 | --- | --- |
@@ -103,19 +114,29 @@ brew services start openport
 openportd --print-url --open --write-token-file "$(brew --prefix)/var/openport/write-token"
 ```
 
-The last command opens the terminal with its saved token. For a foreground
-session, use `openportd --open`. The service's own flags and provider keys go in
-[two settings files](docs/install.md#homebrew).
+The last command opens the terminal with its saved token. The service's own flags and
+provider keys go in [two settings files](docs/install.md#homebrew). For a foreground
+session instead, stop the service and name the terminal's files, which 0.5.1 does not
+find by itself:
 
-Anywhere with Docker (Cboe delayed SPX, SPY, QQQ, IWM and DIA, no key needed):
+```bash
+brew services stop openport
+openportd --open --web-root "$(brew --prefix)/opt/openport/share/openport/web"
+```
+
+Anywhere with Docker:
 
 ```bash
 docker run --rm --name openport -p 127.0.0.1:8080:8080 -v openport:/var/lib/openport ghcr.io/armanruzgar/openport
 ```
 
 Then open the link it prints. The `openport` volume keeps your accounts and chart
-history between runs, and when nothing is trading the terminal offers the demo market.
-[docker-compose.yml](docker-compose.yml) runs the same image as a service.
+history between runs. [docker-compose.yml](docker-compose.yml) runs the same image as a
+service.
+
+Either way, open **Replay** and start a day under **Demo market**: it needs no key and no
+market data. The default feed, Cboe's delayed quotes, is refused at present, so for market
+data set `--provider` and its key ([providers](#providers)).
 
 From source (CMake 3.25+, a C++20 compiler, Boost 1.83+, OpenSSL 3, zlib, zstd and
 Node 22.12+):
@@ -124,7 +145,7 @@ Node 22.12+):
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j3
 (cd web && npm ci && npm run build)
-./build/apps/openportd --open --symbols SPX,SPY,QQQ,IWM,DIA --web-root web/dist
+./build/apps/openportd --open --provider demo --web-root web/dist
 ```
 
 New to it? [Your first ten minutes](docs/first-ten-minutes.md) starts a simulated day,
@@ -137,7 +158,8 @@ recording and hosting a public demo.
 
 | Provider | `--provider` | Data | Key |
 | --- | --- | --- | --- |
-| Cboe delayed | `cboe` (default) | 15-minute delayed index and equity option chains | none |
+| Demo | `demo` | Simulated SPX, SPY, QQQ, XSP, NDX, RUT and VIX days | none |
+| Cboe delayed | `cboe` (default) | 15-minute delayed index and equity option chains; Cboe has refused openport's requests (HTTP 403) since 20 November 2026 | none |
 | Databento | `databento` | Real-time OPRA quotes, trades and open interest | `DATABENTO_API_KEY` |
 | Massive | `massive` | Real-time or delayed chain snapshots, by plan | `MASSIVE_API_KEY` |
 | ThetaData | `thetadata` | Snapshots from your local Theta Terminal | Theta Terminal login |
@@ -146,7 +168,6 @@ recording and hosting a public demo.
 | Charles Schwab | `schwab` | Trader API chain snapshots, real-time or delayed as each response states | `SCHWAB_CLIENT_ID`, `SCHWAB_CLIENT_SECRET`, `SCHWAB_REFRESH_TOKEN` |
 | Alpaca | `alpaca` | Equity and ETF option snapshots, free indicative feed or OPRA; no SPX | `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY` |
 | Interactive Brokers | `ibkr` | Client Portal snapshots through your logged-in local gateway | gateway login |
-| Demo | `demo` | Simulated SPX, SPY, QQQ, XSP, NDX, RUT and VIX days | none |
 | Replay | `replay` | A recording played back as the feed | none |
 
 Every provider but Cboe, Demo and Replay is tested against sample responses and has

@@ -5,6 +5,19 @@ Install it with Homebrew on macOS, with Docker, from a release
 archive or from source. [Configuration](configuration.md) lists the providers and
 the main flags; `openportd --help` lists every flag.
 
+These docs describe openport 0.6.0. Homebrew, Docker and the packages install the newest
+version on the [releases page](https://github.com/armanruzgar/openport/releases), which is
+0.5.1 until 0.6.0 is listed there. To see which you have, run `openportd --version`, or
+`docker run --rm ghcr.io/armanruzgar/openport --version`;
+[0.5.1's docs](https://github.com/armanruzgar/openport/tree/v0.5.1/docs) are at its tag.
+
+**Cboe's free feed, the default, does not work at present**: since 20 November 2026 Cboe
+has refused every openport request with HTTP 403, so it shows no quotes. A new install
+still has the demo market: open **Replay** and start a day under **Demo market**, which
+needs no key and no market data ([your first ten minutes](first-ten-minutes.md)). For
+market data, choose [another provider](configuration.md#providers) as each section below
+shows.
+
 ## Homebrew
 
 On a Mac, with Homebrew:
@@ -27,7 +40,7 @@ Intel Macs build the release tag with Homebrew's CMake, Node, Boost, OpenSSL and
 zstd dependencies. This takes longer and needs network access to fetch build
 dependencies. No Intel bottle is claimed.
 
-The service watches Cboe's delayed SPX, SPY, QQQ, IWM and DIA. launchd does not
+By default the service asks Cboe for delayed SPX, SPY, QQQ, IWM and DIA. launchd does not
 read your shell's environment, and `brew services` rebuilds the service from the
 formula, so settings of your own go in two files in `$(brew --prefix)/etc/openport`,
 which upgrades keep: `openportd.args` holds openportd flags, one per line with its
@@ -51,7 +64,10 @@ and names its line number in `var/log/openport.error.log`. The data paths come f
 so a flag given again here wins. With `--provider demo`, also give a
 `--paper-journal` of its own: a journal does not record which feed it traded.
 
-For a foreground session, run `openportd --open`. Browser launching is opt-in;
+For a foreground session, stop the service (`brew services stop openport`) and run
+`openportd --open --web-root "$(brew --prefix)/opt/openport/share/openport/web"`. From
+0.6.0 openportd finds the terminal by itself; 0.5.1 started by name does not, and serves a
+404 page without `--web-root`. Browser launching is opt-in;
 services, SSH and headless runs never open a browser by default. `--open` creates
 a private `write-token` beside the journal unless a token is already configured.
 Later, `openportd --print-url --open` reopens that link and exits. Supply the same
@@ -71,8 +87,7 @@ the terminal. `--print-url` requires a legacy token setting in that case.
 
 ## Docker
 
-With Docker (Cboe delayed SPX, SPY, QQQ, IWM and DIA, no key needed), from the
-published image for amd64 and arm64:
+With Docker, from the published image for amd64 and arm64:
 
 ```bash
 docker run --rm --name openport -p 127.0.0.1:8080:8080 -v openport:/var/lib/openport ghcr.io/armanruzgar/openport
@@ -81,9 +96,9 @@ docker run --rm --name openport -p 127.0.0.1:8080:8080 -v openport:/var/lib/open
 Then open the link it prints, `http://localhost:8080/#token=…`. Inside the container the
 server listens on every interface, so it takes orders only with a write token; it keeps
 one in the volume, and the link saves it in that browser tab. The `openport` volume also
-keeps your accounts and chart history between runs. When nothing is trading, the
-terminal offers the demo market, which needs no data at all. To use your own provider,
-pass its key and arguments:
+keeps your accounts and chart history between runs. Start with the demo market under
+**Replay**, which needs no data at all; for market data, pass your own provider's key and
+arguments:
 
 ```bash
 docker run --rm -p 127.0.0.1:8080:8080 -v openport:/var/lib/openport -e DATABENTO_API_KEY ghcr.io/armanruzgar/openport --provider databento --symbols SPX,QQQ
@@ -114,7 +129,8 @@ docker compose exec openport openportd --print-url --write-token-file /var/lib/o
 Open the printed token link on the host; browser launching inside a container is
 not supported. Compose uses the published image, the same named
 `openport` volume and port 8080 on loopback only. It restarts unless stopped and
-checks `/api/status` for health. Provider credentials and a provider command are
+checks that the terminal's page answers for health, which works with
+`--require-token` too. Provider credentials and a provider command are
 commented in the file. To update, run `docker compose pull && docker compose up -d`.
 `docker compose down` keeps the volume; adding `--volumes` deletes its data.
 Stop an existing Docker or Homebrew instance before using the same port or accounts.
@@ -153,6 +169,10 @@ or removal. Use `systemctl edit openport` for startup overrides, keeping the tok
 and data paths; then reload and restart. Copy the printed link to your desktop
 browser rather than launching a browser as root.
 
+A service that fails five times within five minutes, as with a flag openportd refuses, is
+left stopped, with the reason in its log. Fix it, then run
+`sudo systemctl reset-failed openport` and `sudo systemctl start openport`.
+
 ## Windows
 
 Use Docker Desktop with its WSL2/Linux-container backend. Run the Docker command
@@ -181,7 +201,7 @@ pinned by checksum):
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j3
 (cd web && npm ci && npm run build)
-./build/apps/openportd --open --symbols SPX,SPY,QQQ,IWM,DIA --web-root web/dist
+./build/apps/openportd --open --provider demo --web-root web/dist
 ```
 
 To install it, `cmake --install build --component openport --prefix ~/.local` puts
