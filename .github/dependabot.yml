@@ -1,5 +1,6 @@
 # The workflows that publish releases, the image and the site name each action by
-# commit, with its version in a comment; Dependabot keeps those pins current.
+# commit, with its version in a comment, and the Dockerfile names its base images by
+# digest; Dependabot keeps those pins current.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -8,4 +9,11 @@ updates:
       interval: weekly
     groups:
       actions:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      base-images:
         patterns: ["*"]
