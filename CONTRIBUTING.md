@@ -18,7 +18,7 @@ Node 22.22.2+, 24.15+ or 26+, and CI uses 26. Other dependencies are fetched and
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPENPORT_WERROR=ON
-cmake --build build -j
+cmake --build build -j 8                  # as many jobs as you have processors
 (cd build && ctest -j 8)                 # C++ tests
 ./build/bench/openport_bench             # pricing benchmarks
 ./build/bench/openport_bench_trading --benchmark_filter=BM_Margin  # pairing / joint allocation, regular and irregular books

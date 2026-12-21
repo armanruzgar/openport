@@ -17,3 +17,8 @@ updates:
     groups:
       base-images:
         patterns: ["*"]
+    # The image and the Linux packages are built for Ubuntu 24.04 (glibc 2.39): a newer
+    # Ubuntu is a change of what they run on, not an update.
+    ignore:
+      - dependency-name: ubuntu
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

@@ -73,6 +73,8 @@ if [ "$publish" = 1 ] && git rev-parse -q --verify "refs/tags/v$version" >/dev/n
   echo "release: v$version is already tagged; raise VERSION in CMakeLists.txt first" >&2
   exit 1
 fi
+# One compiler per processor: with no number, --parallel lets make start them all at once.
+jobs="$(getconf _NPROCESSORS_ONLN)"
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 arch="$(uname -m)"
 openssl_source='' zstd_source=''
@@ -135,7 +137,6 @@ if [ -n "$deps_dir" ]; then
   tar -xzf "$openssl_source" -C "$deps_build/openssl" --strip-components=1
   tar -xzf "$zstd_source" -C "$deps_build/zstd" --strip-components=1
   export MACOSX_DEPLOYMENT_TARGET="$macos_floor"
-  jobs="$(getconf _NPROCESSORS_ONLN)"
   # libcrypto compiles in the directories it was configured with: its configuration
   # file, trust store and loadable modules. These are macOS's own, which only root can
   # write, rather than paths on this machine; DESTDIR keeps the install out of them.
@@ -177,7 +178,7 @@ if [ "$os" = darwin ]; then
 else
   configure
 fi
-cmake --build "$build" --parallel
+cmake --build "$build" --parallel "$jobs"
 [ "$tests" = 1 ] && ctest --test-dir "$build" --output-on-failure --parallel 8
 
 # One archive: the binaries, the web terminal beside them, the documentation, and the
