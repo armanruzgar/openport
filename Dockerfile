@@ -15,7 +15,7 @@ COPY web/ ./
 COPY tests/data/template-parity.json /tests/data/template-parity.json
 RUN npm run build
 
-FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS build
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 ARG DEBIAN_FRONTEND=noninteractive
 ARG OPENPORT_BUILD_REVISION=unknown
 # Ubuntu's mirrors can list a package for a while after it stops serving it (a 404),
@@ -43,7 +43,7 @@ RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DOPENPORT_BUILD_TESTS=OFF -DOPENPORT_BUILD_BENCHMARKS=OFF \
     && cmake --build build --target openportd openport-probe -j3
 
-FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ARG DEBIAN_FRONTEND=noninteractive
 RUN for attempt in 1 2 3; do \
       apt-get update && apt-get install -y --no-install-recommends \
