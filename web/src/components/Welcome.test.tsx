@@ -124,6 +124,21 @@ describe("the demo prompt", () => {
     await act(async () => root.render(wrap(<DemoPrompt onNavigate={() => {}} />)))
     expect(banner()?.textContent).toContain("Options markets are closed. The demo market plays a simulated day")
   })
+  it("is offered, in the welcome too, on a first start whose feed fails without ever sending a price", async () => {
+    client.setQueryData(["replay-listing"], demoListing)
+    const paper = { accepting: false, reason: "INVALID_QUOTE", message: "SPX is waiting for market data", session: null }
+    const dead = { ...status, underlyings: ["SPX", "SPY"].map((symbol) => ({ ...status.underlyings[0]!, symbol, spot: null, as_of: null, last_success: null, state: "error", paper })) } as Status
+    vi.mocked(useLive).mockReturnValue(liveState(dead, null, "open"))
+    welcome.show()
+    await act(async () => root.render(wrap(<><DemoPrompt onNavigate={() => {}} /><Welcome onNavigate={() => {}} /></>)))
+    expect(host.querySelector('[aria-label="Demo market"]')?.textContent).toContain("The market data feed is not answering. The demo market plays")
+    expect(host.querySelector("dialog")?.textContent).toContain("The market data feed is not answering. In the meantime the demo market plays")
+    // One still connecting could trade in a moment.
+    const some = { ...dead, underlyings: dead.underlyings.map((u, i) => i ? { ...u, state: "connecting" } : u) } as Status
+    vi.mocked(useLive).mockReturnValue(liveState(some, null, "open"))
+    await act(async () => root.render(wrap(<DemoPrompt onNavigate={() => {}} />)))
+    expect(host.querySelector('[aria-label="Demo market"]')).toBeNull()
+  })
   it("plays the day picked", async () => {
     vi.mocked(useLive).mockReturnValue(liveState(closedStatus(), null, "open"))
     client.setQueryData(["replay-listing"], demoListing)

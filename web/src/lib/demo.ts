@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react"
 import type { UnderlyingSnapshot } from "../api/types"
+import { joinList } from "./format"
 
 /**
  * No underlying on the live feed takes paper orders now: each market is closed or its
@@ -10,14 +11,27 @@ export function nothingTrades(underlyings: UnderlyingSnapshot[]): boolean {
   return underlyings.length > 0 && underlyings.every((u) => (u.paper ? !u.paper.accepting : u.session?.open === false))
 }
 
+const isClosed = (u: UnderlyingSnapshot) => (u.paper ? u.paper.reason === "SESSION_CLOSED" : u.session?.open === false)
+const isStalled = (u: UnderlyingSnapshot) => u.paper?.reason === "FEED_STALLED"
+/** A feed that fails and has never sent a price: one still connecting has not failed. */
+const isDead = (u: UnderlyingSnapshot) => u.state === "error" && u.paper?.reason === "INVALID_QUOTE"
+
+/** Whether every underlying has a reason not to trade that waiting a moment does not clear. */
+export const idleSettled = (underlyings: UnderlyingSnapshot[]) => underlyings.every((u) => isClosed(u) || isStalled(u) || isDead(u))
+
 /** Why nothing trades, in a few words. */
 export function idleReason(underlyings: UnderlyingSnapshot[]): string {
-  const stalled = underlyings.filter((u) => u.paper?.reason === "FEED_STALLED").map((u) => u.symbol)
-  const closed = underlyings.filter((u) => (u.paper ? u.paper.reason === "SESSION_CLOSED" : u.session?.open === false))
-  if (stalled.length + closed.length < underlyings.length) return "Nothing can be traded right now"
-  if (stalled.length === 0) return "Options markets are closed"
-  if (closed.length === 0) return "The market data feed has stalled"
-  return `Options markets are closed and the ${stalled.join(", ")} feed has stalled`
+  if (!idleSettled(underlyings)) return "Nothing can be traded right now"
+  const symbols = (which: (u: UnderlyingSnapshot) => boolean) => underlyings.filter(which).map((u) => u.symbol)
+  const stalled = symbols(isStalled), dead = symbols(isDead)
+  if (stalled.length === underlyings.length) return "The market data feed has stalled"
+  if (dead.length === underlyings.length) return "The market data feed is not answering"
+  const reasons = [
+    ...(underlyings.some(isClosed) ? ["options markets are closed"] : []),
+    ...(stalled.length ? [`the ${stalled.join(", ")} feed has stalled`] : []),
+    ...(dead.length ? [`the ${dead.join(", ")} feed is not answering`] : []),
+  ]
+  return joinList(reasons).replace(/^./, (first) => first.toUpperCase())
 }
 
 const key = "openport.demo-prompt"

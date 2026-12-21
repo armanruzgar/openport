@@ -5,6 +5,7 @@ import { useLive } from "../api/live"
 import type { VolatilityScanner, VolatilityScannerRow } from "../api/types"
 import { Empty, Panel } from "../components/ui"
 import { errorText } from "../lib/errors"
+import { timeOf } from "../lib/format"
 import { metricMark, volPoints as vp } from "../lib/volatility"
 
 type Sort = "symbol" | "iv30" | "iv_rank" | "iv_percentile" | "vrp" | "rr25" | "rr25_rank" | "term_ratio" | "today_percent" | "today_points"
@@ -37,7 +38,7 @@ export function VolatilityScannerTable({ data, onSymbol }: { data: VolatilitySca
           : column.key === "iv30" ? `${vp(row.iv30)}${metricMark(row)}${row.iv_basis === "own_atm" ? " ATM" : ""}`
           : column.percent ? row[column.key] == null ? "—" : `${vp((row[column.key] as number) * 100, 1)}%`
           : vp(row[column.key] as number | null, column.key === "term_ratio" ? 3 : 2)}</td>)}
-        <td className="px-3 py-2 text-muted"><div>{row.feed_state} · IV {row.history_sessions}/252 · RR {row.rr25_sessions}/252{row.proxy_sessions > 0 && ` · ${row.proxy_sessions} ${row.proxy_name} proxy`}</div><div>{row.as_of ?? "No snapshot"} · RV through {row.realized_as_of ?? "—"}</div></td>
+        <td className="px-3 py-2 text-muted"><div>{row.feed_state} · IV {row.history_sessions}/252 · RR {row.rr25_sessions}/252{row.proxy_sessions > 0 && ` · ${row.proxy_sessions} ${row.proxy_name} proxy`}</div><div>{Number.isFinite(timeOf(row.as_of)) ? row.as_of : "No snapshot"} · RV through {row.realized_as_of ?? "—"}</div></td>
       </tr>)}</tbody>
     </table></div>
     {!data.rows.length && <Empty>No subscribed symbols.</Empty>}

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import { createContext, useContext, useLayoutEffect, type ReactNode } from "react"
 import type { FeedState } from "../api/types"
 import { groupKeyIndex } from "../lib/keyboard"
 
@@ -126,11 +126,20 @@ export function Meter({ value, tone = "accent", label }: { value: number | null;
   )
 }
 
+/**
+ * How a page's header claims the page's one `h1`, returning the release: App names a page
+ * without a header in a hidden one. Null beside the page, where a header is a subheading.
+ */
+export const PageTitles = createContext<(() => () => void) | null>(() => () => {})
+
 export function PageHeader({ title, subtitle, children }: { title: ReactNode; subtitle?: ReactNode; children?: ReactNode }) {
+  const claim = useContext(PageTitles)
+  useLayoutEffect(() => claim?.(), [claim])
+  const Title = claim ? "h1" : "h2"
   return (
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0">
-        <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
+        <Title className="text-lg font-semibold tracking-tight">{title}</Title>
         {subtitle && <div className="mt-0.5 text-xs text-muted">{subtitle}</div>}
       </div>
       {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}

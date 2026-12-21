@@ -3,6 +3,7 @@ import { api } from "./client"
 import { marketTime, useLive } from "./live"
 import { briefDay, briefLevels, overnightRange, priorSeries, priorSession, todayMove, marketDate } from "../lib/brief"
 import { barClock, barDay } from "../lib/candles"
+import { timeOf } from "../lib/format"
 
 /** Shared by Brief and its optional Trade overlay. No hidden-symbol fan-out. */
 export function useBriefMarket(symbol: string, enabled = true, history = true) {
@@ -35,7 +36,7 @@ export function useBriefMarket(symbol: string, enabled = true, history = true) {
     placeholderData: (previous, query) => placeholder(previous, query), enabled: active && minute != null, staleTime: 60_000, refetchInterval: 60_000, gcTime: 60_000,
   })
   // Another underlying can advance the shared breaker while this symbol is stalled.
-  const breakerTime = Date.parse(live.circuitBreaker?.market_time ?? "")
+  const breakerTime = timeOf(live.circuitBreaker?.market_time)
   const breaker = Number.isFinite(breakerTime) && Number.isFinite(now) && marketDate(breakerTime) === marketDate(now) &&
     (barClock(breakerTime / 1000) >= "17:00") === (barClock(now / 1000) >= "17:00") ? live.circuitBreaker : undefined
   const day = briefDay(now, breaker?.day, volatility.data)

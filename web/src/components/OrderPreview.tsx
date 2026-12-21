@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react"
 import { useLive } from "../api/live"
 import { marketGcTime } from "../api/query-client"
 import type { NewOrder, OrderChange, OrderPreview, PreviewExecution, PreviewFill, TradingStatus } from "../api/trading-types"
+import { clock } from "../lib/format"
 import { osiLabel } from "../lib/journal"
 import { formatMoney } from "../lib/trading"
 import { useWriteToken } from "../lib/write-token"
@@ -140,7 +141,7 @@ export function OrderPreviewPanel({ preview, onSize, disabled = false, what = "o
         </dl>
         {p.decision !== "ok" && <p role="status" className="text-warn">{p.decision}: {p.reason?.message}</p>}
         {p.decision === "ok" && p.execution && <ExecutionSummary execution={p.execution} />}
-        {p.next_walk && <p>Next walk: {formatMoney(p.next_walk.limit_price)} at {p.next_walk.time} (market time)</p>}
+        {p.next_walk && <p>Next walk: {formatMoney(p.next_walk.limit_price)} at {clock(p.next_walk.time)} (market time)</p>}
         {p.warnings?.map((warning) => <p key={warning.code} role="status" className="text-warn">Check: {warning.message}</p>)}
         {(p.breaches_floor || p.breaches_soft_floor) && <p role="alert" className="font-medium text-danger">This {what} could breach {p.breaches_floor ? "the plan floor" : "your soft floor"}.</p>}
         <details><summary className="cursor-pointer text-muted">After this {what} · breach risk, and the change in Greeks</summary>

@@ -96,8 +96,9 @@ docker run --rm --name openport -p 127.0.0.1:8080:8080 -v openport:/var/lib/open
 Then open the link it prints, `http://localhost:8080/#token=…`. Inside the container the
 server listens on every interface, so it takes orders only with a write token; it keeps
 one in the volume, and the link saves it in that browser tab. The `openport` volume also
-keeps your accounts and chart history between runs. Start with the demo market under
-**Replay**, which needs no data at all; for market data, pass your own provider's key and
+keeps your accounts and chart history between runs. When nothing is trading, or the data
+feed has never answered, the terminal offers the demo market, which needs no data at all;
+you can also start it under **Replay**. For market data, pass your own provider's key and
 arguments:
 
 ```bash

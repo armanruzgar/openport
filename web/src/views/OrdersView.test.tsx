@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { api } from "../api/client"
 import { liveState, useLive } from "../api/live"
 import { tradingQueries } from "../api/trading"
+import type { Order } from "../api/trading-types"
 import { fill, order, status } from "../test/trading-fixtures"
 import { waitForRender } from "../test/render"
 import { OrdersView } from "./OrdersView"
@@ -88,4 +89,45 @@ it("edits the order as it is now, and not one that has since filled", async () =
   })
   await update({ filled_quantity: 5, remaining_quantity: 0, status: "filled" })
   expect(host.querySelector<HTMLButtonElement>('dialog[open] button[type="submit"]')!.disabled).toBe(true)
+})
+
+/** Opens the working order's edit dialog, and moves the order as the server does while it is open. */
+async function openEdit(resting: Order) {
+  vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})))
+  const modify = vi.spyOn(api, "modifyOrder").mockImplementation(() => new Promise(() => {}))
+  const key = tradingQueries(0, "17", true).allOrders.queryKey
+  const move = (moved: Order) => act(async () => { client.setQueryData(key, { account_version: "17", orders: [moved] }); await new Promise((done) => setTimeout(done, 0)) })
+  await move(resting)
+  await act(async () => root.render(<QueryClientProvider client={client}><OrdersView /></QueryClientProvider>))
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label^="Edit order"]')!.click())
+  const input = (name: string) => host.querySelector<HTMLInputElement>(`dialog[open] input[aria-label="${name}"]`)!
+  const type = (name: string, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(name), value)
+    input(name).dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  return { modify, move, input, type, save: () => host.querySelector<HTMLButtonElement>('dialog[open] button[type="submit"]')! }
+}
+it("leaves a walking limit where it has walked to when only the size is edited", async () => {
+  const walking: Order = { ...order, status: "working", quantity: 5, filled_quantity: 0, remaining_quantity: 5, limit_price: "1.00", walk: { limit: "2.00", seconds: 10, step: "0.10" } }
+  const { modify, move, input, type, save } = await openEdit(walking)
+  await move({ ...walking, limit_price: "1.20" })
+  expect(input("Limit price").value).toBe("1.20")
+  expect(save().textContent).toBe("No changes")
+  // Also once it reaches its cap and the walk ends.
+  await move({ ...walking, limit_price: "2.00", walk: null })
+  expect(save().textContent).toBe("No changes")
+  await type("Quantity", "4")
+  await act(async () => save().click())
+  expect(modify).toHaveBeenCalledWith(order.id, { quantity: 4 }, "open")
+})
+it("leaves a trailing stop where it has trailed to when only the size is edited", async () => {
+  const stop: Order = { ...order, side: "sell", type: "market", limit_price: null, status: "armed", role: "stop_loss", time_in_force: "ioc", quantity: 5, filled_quantity: 0, remaining_quantity: 5,
+    trigger: { source: "option", direction: "at_or_below", level: "3.50", trail: { unit: "amount", value: "0.50" } } }
+  const { modify, move, input, type, save } = await openEdit(stop)
+  await move({ ...stop, trigger: { ...stop.trigger!, level: "4.00" } })
+  expect(input("Trigger level").value).toBe("4.00")
+  expect(save().disabled).toBe(true)
+  await type("Quantity", "4")
+  await act(async () => save().click())
+  expect(modify).toHaveBeenCalledWith(order.id, { quantity: 4 }, "open")
 })

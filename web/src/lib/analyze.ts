@@ -12,9 +12,13 @@ export const maxAnalyzeCandidates = 4
 
 // One list per underlying, kept in this browser only: a convenience, not account state.
 const empty: AnalyzeState = { candidates: [], selected: null }
-const states = new Map<string, AnalyzeState>()
+/** Each list with the stored text it was read from or saved as. */
+const states = new Map<string, { text: string | null; state: AnalyzeState }>()
 const listeners = new Set<() => void>()
 const storageKey = (symbol: string) => `openport.analyze.${symbol}`
+function stored(symbol: string): string | null {
+  try { return window.localStorage.getItem(storageKey(symbol)) } catch { return null }
+}
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value)
 function savedLeg(value: unknown): value is StrategyLeg {
@@ -29,33 +33,37 @@ function savedCandidate(value: unknown): value is AnalyzeCandidate {
 
 /**
  * Another build or a damaged browser profile can leave anything in storage, and the tab
- * reads it while rendering: keep only candidates whose every field checks out.
+ * reads it while rendering: keep only candidates whose every field checks out. A list
+ * another window has saved since is read again, so a change here never drops it.
  */
 function load(symbol: string): AnalyzeState {
-  const saved = states.get(symbol)
-  if (saved) return saved
+  const saved = states.get(symbol), text = stored(symbol)
+  if (saved?.text === text) return saved.state
   let state = empty
   try {
-    const text = window.localStorage.getItem(storageKey(symbol))
     const parsed: unknown = text ? JSON.parse(text) : null
     if (record(parsed) && Array.isArray(parsed.candidates)) {
       const candidates = parsed.candidates.filter(savedCandidate).slice(0, maxAnalyzeCandidates)
         .map((c) => ({ ...c, legs: c.legs.map((leg) => ({ ...leg, quote: null })) }))
       state = { candidates, selected: candidates.some((c) => c.id === parsed.selected) ? parsed.selected as string : candidates[0]?.id ?? null }
     }
-  } catch { /* storage unavailable or unreadable: start empty */ }
-  states.set(symbol, state)
+  } catch { /* unreadable: start empty */ }
+  states.set(symbol, { text, state })
   return state
 }
 function save(symbol: string, state: AnalyzeState) {
-  states.set(symbol, state)
   try { window.localStorage.setItem(storageKey(symbol), JSON.stringify(state)) } catch { /* kept in memory only */ }
+  states.set(symbol, { text: stored(symbol), state })
   listeners.forEach((listener) => listener())
 }
 function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => { listeners.delete(listener) }
 }
+// The browser sends these for another window's saves (a null key when it clears them all).
+if (typeof window !== "undefined") window.addEventListener("storage", ({ key }) => {
+  if (key == null || key.startsWith("openport.analyze.")) listeners.forEach((listener) => listener())
+})
 let counter = 0
 const nextId = () => `${Date.now().toString(36)}-${(counter++).toString(36)}`
 

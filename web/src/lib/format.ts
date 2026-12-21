@@ -14,6 +14,17 @@ const compactMoney = new Intl.NumberFormat("en-US", {
 
 export const isNum = (x: Value): x is number => x != null && Number.isFinite(x)
 
+const firstTime = Date.UTC(1980, 0)
+/**
+ * A server time or date in milliseconds, or NaN for none. Before any market data a server
+ * sends null, or an older one its clock's zero and times counted from it: neither is a
+ * day in 1969, but no data yet.
+ */
+export function timeOf(value: string | null | undefined): number {
+  const time = value ? Date.parse(value) : Number.NaN
+  return time >= firstTime ? time : Number.NaN
+}
+
 export function fixed(x: Value, digits = 2): string {
   return isNum(x) ? x.toFixed(digits) : dash
 }
@@ -22,6 +33,11 @@ export function fixed(x: Value, digits = 2): string {
 export function price(x: Value): string {
   if (!isNum(x)) return dash
   return Math.abs(x) < 1 && x !== 0 ? x.toFixed(3) : x.toFixed(2)
+}
+
+/// A strike as it is listed: 7000, 62.5, 43.34.
+export function strike(x: Value): string {
+  return isNum(x) ? String(Number(x.toFixed(3))) : dash
 }
 
 export function pct(x: Value, digits = 1): string {
@@ -54,10 +70,9 @@ export function days(x: Value): string {
   return `${x < 10 ? x.toFixed(1) : Math.round(x)}d`
 }
 
-export function clock(iso: string | null | undefined): string {
-  if (!iso) return dash
-  const date = new Date(iso)
-  return date.toLocaleTimeString("en-US", { hour12: false, timeZone: "America/New_York" }) + " ET"
+export function clock(iso: string | null | undefined, missing = dash): string {
+  const date = new Date(timeOf(iso))
+  return Number.isNaN(date.getTime()) ? missing : date.toLocaleTimeString("en-US", { hour12: false, timeZone: "America/New_York" }) + " ET"
 }
 
 /// "2026-10-05PM" -> "Oct 5" plus the settlement when it matters.

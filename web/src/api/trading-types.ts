@@ -371,7 +371,8 @@ export interface Evaluation {
   enabled: boolean
   attempt: number
   status: EvaluationStatus
-  started: string
+  /** Market time; null until the account has had market data, as `day` and `cycle_started` are. */
+  started: string | null
   starting_balance: Money
   equity: Money
   /** Every position has a mark; rules only decide on fully marked equity. */
@@ -386,7 +387,7 @@ export interface Evaluation {
   decided_at: string | null
   decided_equity: Money | null
   decision: string | null
-  day: string
+  day: string | null
   day_open_equity: Money
   day_close_equity: Money
   day_low_equity?: Money | null
@@ -399,7 +400,7 @@ export interface Evaluation {
   floor_locked: boolean
   /** Days closed since the last payout (or the start) that qualified. */
   qualifying_days: number
-  cycle_started: string
+  cycle_started: string | null
   payouts: Payout[]
   /** PROFIT_TARGET, DRAWDOWN_FLOOR or DAILY_LOSS_LIMIT once decided. Fields to liquidation_cost are absent from older servers. */
   decision_code?: string | null
@@ -509,7 +510,8 @@ export interface Account {
   guardrails?: Guardrails
   guardrail_state?: GuardrailState
   account_version: string
-  time: string
+  /** The account's market time; null until it has had market data. */
+  time: string | null
   rules: AccountRules
   evaluation: Evaluation
   buying_power: BuyingPower
@@ -1282,7 +1284,8 @@ export interface StockHolding {
 }
 export interface Portfolio {
   account_version: string
-  time: string
+  /** The account's market time; null until it has had market data. */
+  time: string | null
   cash: Money
   equity: Money
   start_of_day_equity: Money
@@ -1402,7 +1405,7 @@ export interface Scenarios {
   surface_fallback?: string[]
 }
 export interface Risk {
-  time?: string
+  time?: string | null
   breach?: Breach
   /** Absent on older servers. */
   warnings?: RiskWarning[]

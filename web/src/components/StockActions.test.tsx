@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act } from "react"
+import { act, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api, ApiError } from "../api/client"
 import { waitForRender } from "../test/render"
 import { liveState, useLive } from "../api/live"
-import type { Position } from "../api/trading-types"
+import type { Position, StockHolding } from "../api/trading-types"
 import { account, portfolio, status } from "../test/trading-fixtures"
-import { AbandonDialog, ExerciseDialog, ExerciseInstructionDialog, SettleDialog, TradeSharesDialog, shareEffect } from "./StockActions"
+import { AbandonDialog, CloseSharesDialog, ExerciseDialog, ExerciseInstructionDialog, SettleDialog, TradeSharesDialog, shareEffect } from "./StockActions"
 
 vi.mock("../api/live", async (original) => ({ ...await original<typeof import("../api/live")>(), useLive: vi.fn() }))
 
@@ -324,4 +324,58 @@ it("shows the server's buy-only put exercise refusal", async () => {
   expect(host.textContent).toContain(message)
   expect(host.textContent).toContain("BUY_ONLY")
   expect(closed).not.toHaveBeenCalled()
+})
+
+it("takes share prices typed without a leading zero", async () => {
+  vi.mocked(useLive).mockReturnValue({ ...liveState(status, null, "open"), underlyings: [{ ...status.underlyings[0]!, symbol: "SPY", spot: 1 }] } as ReturnType<typeof useLive>)
+  vi.spyOn(api, "portfolio").mockResolvedValue({ ...portfolio, stocks: [] })
+  vi.spyOn(api, "account").mockResolvedValue({ ...account, rules: { ...account.rules, buy_only: false } })
+  vi.spyOn(api, "previewStockOrder").mockRejectedValue(new Error("fixture preview"))
+  const place = vi.spyOn(api, "placeStockOrder").mockResolvedValue({} as never)
+  await act(async () => root.render(<QueryClientProvider client={new QueryClient()}><TradeSharesDialog trading={status.trading!} onClose={() => {}} /></QueryClientProvider>))
+  const kind = host.querySelector<HTMLSelectElement>('select[aria-label="Share order type"]')!
+  await act(async () => { kind.value = "limit"; kind.dispatchEvent(new Event("change", { bubbles: true })) })
+  await type([...host.querySelectorAll("label")].find((l) => l.textContent?.startsWith("Limit price"))!.querySelector("input")!, ".85")
+  const button = [...host.querySelectorAll("button")].find((b) => b.textContent === "Buy 100 SPY · limit")!
+  expect(button.disabled).toBe(false)
+  await act(async () => button.click())
+  expect(place).toHaveBeenCalledWith(expect.objectContaining({ type: "limit", limit_price: "0.85" }), status.trading!.write)
+})
+
+describe("an immediate share trade, close or exercise whose answer was lost", () => {
+  const held = { symbol: "SPY", shares: 200, average_price: "500", mark: "510" } as StockHolding
+  const call = { ...portfolio.positions[0]!, symbol: "SPY   261022C00500000", underlying: "SPY", strike: 500, type: "call", quantity: 3 } as Position
+  const trading = status.trading!
+  const dialogs = [
+    ["tradeStock", <TradeSharesDialog trading={trading} onClose={() => {}} />, "Buy 100 SPY"],
+    ["closeStock", <CloseSharesDialog stock={held} trading={trading} onClose={() => {}} />, "Sell 200 shares"],
+    ["exercise", <ExerciseDialog position={call} trading={trading} onClose={() => {}} />, "Exercise 3"],
+  ] as const
+  async function open(node: ReactNode, name: string) {
+    vi.mocked(useLive).mockReturnValue({ ...liveState(status, null, "open"), underlyings: [{ ...status.underlyings[0]!, symbol: "SPY", spot: 510 }] } as ReturnType<typeof useLive>)
+    vi.spyOn(api, "portfolio").mockResolvedValue({ ...portfolio, stocks: [] })
+    vi.spyOn(api, "account").mockResolvedValue({ ...account, rules: { ...account.rules, buy_only: false } })
+    vi.spyOn(api, "previewStock").mockRejectedValue(new Error("fixture preview"))
+    await act(async () => root.render(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>))
+    const button = () => [...host.querySelectorAll("button")].find((b) => b.textContent === name)!
+    await waitForRender(() => expect(button()?.disabled).toBe(false))
+    return button
+  }
+  it.each(dialogs)("%s is held, and Positions is where to look", async (method, node, name) => {
+    const send = vi.spyOn(api, method).mockRejectedValue(new TypeError("Failed to fetch"))
+    const button = await open(node, name)
+    await act(async () => button().click())
+    expect(host.textContent).toContain("Check Positions for the result")
+    expect(button().disabled).toBe(true)
+    await act(async () => button().click())
+    expect(send).toHaveBeenCalledOnce()
+  })
+  it.each(dialogs)("%s can be sent again once the server has refused it", async (method, node, name) => {
+    vi.spyOn(api, method).mockRejectedValue(new ApiError(422, "No fresh price", "STALE_QUOTE"))
+    const button = await open(node, name)
+    await act(async () => button().click())
+    expect(host.textContent).toContain("No fresh price")
+    expect(host.textContent).not.toContain("Check Positions")
+    expect(button().disabled).toBe(false)
+  })
 })

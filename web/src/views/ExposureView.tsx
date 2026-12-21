@@ -1,13 +1,14 @@
-import { useQuery } from "@tanstack/react-query"
 import { useMemo, useState } from "react"
 import { api } from "../api/client"
+import { useHeldQuery } from "../api/held"
 import { useLive } from "../api/live"
 import type { ExposureConvention, ExposureSlice } from "../api/types"
 import { BarChart } from "../charts/BarChart"
 import { Heatmap } from "../charts/Heatmap"
+import { NotUpdating } from "../components/NotUpdating"
 import { CoverageBadge, Empty, Panel, Segmented, Stat } from "../components/ui"
 import { oiCoverage } from "../lib/coverage"
-import { expiryLabel, fixed, isNum, money, price } from "../lib/format"
+import { expiryLabel, isNum, money, price, strike } from "../lib/format"
 import { matchingPayload } from "../lib/payload"
 import { errorText } from "../lib/errors"
 
@@ -32,21 +33,21 @@ export function ExposureView({ symbol }: { symbol: string }) {
   const [convention, setConvention] = useState<ExposureConvention>("long_calls_short_puts")
   const [slice, setSlice] = useState<ExposureSlice>("all")
 
-  const exposure = useQuery({
+  const exposure = useHeldQuery({
     queryKey: ["exposure", symbol, expiries, window, convention, slice, version],
     queryFn: ({ signal }) => api.exposure(symbol, expiries, window, signal, convention, slice),
     placeholderData: (previous) => previous && conventionOf(previous) === convention &&
       (previous.slice ?? "all") === slice ? matchingPayload(previous, symbol) : undefined,
-  })
+  }, ["exposure", symbol, expiries, window, convention, slice])
   const publication = matchingPayload(exposure.data, symbol)
   const modeMatches = !publication || conventionOf(publication) === convention &&
     (publication.slice ?? "all") === slice
   const data = modeMatches ? publication : undefined
   const totals = useMemo(() => {
     if (!data || data.exposure.available === false) return []
-    return data.strikes.flatMap((strike, i) => {
+    return data.strikes.flatMap((x, i) => {
       const values = data.expiries.map((e) => e[metric]?.[i]).filter(isNum)
-      return values.length ? [{ x: strike, value: values.reduce((sum, value) => sum + value, 0) }] : []
+      return values.length ? [{ x, value: values.reduce((sum, value) => sum + value, 0) }] : []
     })
   }, [data, metric])
   const nearestStrike = useMemo(() => {
@@ -83,8 +84,9 @@ export function ExposureView({ symbol }: { symbol: string }) {
         ]} onChange={setSlice} />
         <Segmented label="Metric" value={metric} options={metrics} onChange={setMetric} />
       </div>
-      {exposure.isError ? <Empty>{errorText(exposure.error)}</Empty> : !modeMatches ? <Empty>This server did not return the selected exposure convention and slice.</Empty>
+      {exposure.error && !publication ? <Empty>{errorText(exposure.error)}</Empty> : !modeMatches ? <Empty>This server did not return the selected exposure convention and slice.</Empty>
         : !data || !summary ? <Empty>Loading exposure…</Empty> : <>
+        <NotUpdating error={exposure.error} />
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
           {metrics.map((entry) => <Stat key={entry.value} label={`Net ${entry.label}`} value={money(summary[entry.value])}
             tone={isNum(summary[entry.value]) && summary[entry.value]! < 0 ? "negative" : "positive"}
@@ -92,8 +94,8 @@ export function ExposureView({ symbol }: { symbol: string }) {
         </div>
         <div className="grid grid-cols-3 gap-2">
           <Stat label={`${selected.name} flip`} value={price(levels?.flip)} tone="warn" hint="Nearest spot level where the selected metric changes sign, sticky-strike IV; absent when no crossing is found" />
-          <Stat label="Positive wall" value={fixed(levels?.positive_wall, 0)} tone="positive" hint={`Strike with largest positive ${selected.label}, full selected slice`} />
-          <Stat label="Negative wall" value={fixed(levels?.negative_wall, 0)} tone="negative" hint={`Strike with most negative ${selected.label}, full selected slice`} />
+          <Stat label="Positive wall" value={strike(levels?.positive_wall)} tone="positive" hint={`Strike with largest positive ${selected.label}, full selected slice`} />
+          <Stat label="Negative wall" value={strike(levels?.negative_wall)} tone="negative" hint={`Strike with most negative ${selected.label}, full selected slice`} />
         </div>
         <p className="text-[11px] text-muted">{scope} at snapshot New York date. Totals and levels cover the full selected slice; charts use the display limits below.</p>
         {summary.available === false ? <Empty>{summary.unavailable_reason ?? "Exposure unavailable"}</Empty> : <>
@@ -102,14 +104,14 @@ export function ExposureView({ symbol }: { symbol: string }) {
             <Segmented label="Expiries" value={expiries} options={[4, 8, 16, 40].map((n) => ({ value: n, label: `${n} exp` }))} onChange={setExpiries} />
             <Segmented label="Window" value={window} options={[0.02, 0.05, 0.1].map((w) => ({ value: w, label: `±${w * 100}%` }))} onChange={setWindow} />
           </>}>
-            {totals.length ? <BarChart bars={totals} markers={markers} height={280} formatX={(x) => fixed(x, 0)} formatY={(y) => money(y)} />
+            {totals.length ? <BarChart bars={totals} markers={markers} height={280} formatX={strike} formatY={(y) => money(y)} />
               : <Empty>No exposure cells for this metric and slice.</Empty>}
           </Panel>
           <Panel title="By strike and expiry">
             <Heatmap label={`${selected.name} exposure by strike and expiry, ${selected.unit}`}
               rows={data.strikes} columns={data.expiries.map((e) => ({ id: e.id, label: expiryLabel(e.id) }))}
               values={data.expiries.map((e) => e[metric] ?? data.strikes.map(() => null))}
-              highlightRow={nearestStrike} format={(v) => money(v)} formatRow={(r) => fixed(r, 0)} />
+              highlightRow={nearestStrike} format={(v) => money(v)} formatRow={strike} />
           </Panel>
         </>}
       </>}

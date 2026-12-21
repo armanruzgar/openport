@@ -1,5 +1,6 @@
 import { useRef, useState } from "react"
 import { api, ApiError } from "../api/client"
+import { DestinationChangedError } from "../api/destination"
 import { activeAccount } from "../lib/active-account"
 import type { Status } from "../api/types"
 import type { TradingStatus } from "../api/trading-types"
@@ -10,6 +11,16 @@ import { Dialog } from "./Dialog"
 /** fetch's own failure, worded by each browser: no answer came from the server at all. */
 export function unreachable(error: unknown): boolean {
   return error instanceof TypeError && /^(failed to fetch|networkerror when attempting to fetch resource\.?|load failed|fetch failed)$/i.test(error.message)
+}
+
+/**
+ * The request may have been carried out all the same: its answer was lost, or the server
+ * failed while answering. A refusal is a definite no, and a changed destination stops a
+ * request before it is sent.
+ */
+export function unanswered(error: unknown): boolean {
+  return error != null && !(error instanceof DestinationChangedError) &&
+    !(error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408)
 }
 
 export function TradingError({ error }: { error: unknown }) {

@@ -15,8 +15,9 @@ import { phaseFact } from "../lib/plan-rules"
 import { ResetDialog, planFacts } from "../components/ResetDialog"
 import { evaluationBadge } from "../components/Sidebar"
 import { TradingError } from "../components/TradingControls"
+import { NotUpdating } from "../components/NotUpdating"
 import { Check, Empty, PageHeader, Panel, Tile, toneOf, toneText } from "../components/ui"
-import { money, signedPercent } from "../lib/format"
+import { money, signedPercent, timeOf } from "../lib/format"
 import { timestampET } from "../lib/freshness"
 import { attributionParts } from "../lib/attribution"
 import { contractLabel, formatDuration } from "../lib/journal"
@@ -27,11 +28,12 @@ import { compareMoney, formatMoney, ratio, signedMoney, subtractMoney } from "..
 
 const dayFormat = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "America/New_York" })
 
-/** Starting balance, each finished day's close and the live mark, with the floor as it trailed. */
+/** Starting balance, each finished day's close and the live mark, with the floor as it trailed. Empty before any market data. */
 export function equitySeries(account: Account): { series: Series[]; references: Reference[]; ticks: number[] } {
   const e = account.evaluation
-  const start = Date.parse(e.started)
-  const now = Math.max(Date.parse(account.time), start + 1)
+  const start = timeOf(e.started)
+  if (Number.isNaN(start)) return { series: [], references: [], ticks: [] }
+  const now = Math.max(timeOf(account.time) || 0, start + 1)
   const startFloor = account.rules.max_drawdown != null ? Number(e.starting_balance) - Number(account.rules.max_drawdown) : null
   const equity = [{ x: start, y: Number(e.starting_balance) }]
   const floor = startFloor == null ? [] : [{ x: start, y: startFloor }]
@@ -70,7 +72,7 @@ function Dashboard({ trading }: { trading: TradingStatus }) {
   const [resetting, setResetting] = useState<string | null>(null)
   const data = account.data
   const chart = useMemo(() => (data ? equitySeries(data) : null), [data])
-  if (account.error) return <TradingError error={account.error} />
+  if (account.error && !account.data) return <TradingError error={account.error} />
   if (!data || !chart) return <Empty>{trading.enabled ? "Loading account…" : trading.reason ?? "Paper trading is unavailable"}</Empty>
   const e = data.evaluation
   const r = data.rules
@@ -103,11 +105,12 @@ function Dashboard({ trading }: { trading: TradingStatus }) {
     <div className="min-w-0 space-y-4">
       <PageHeader
         title={<span className="flex flex-wrap items-center gap-2">Dashboard {evaluationBadge(data, r.plan)}</span>}
-        subtitle={<>{[r.plan ?? "Paper account", ...(phaseFact(r) === r.plan ? [] : [phaseFact(r)])].join(" · ")} · attempt {e.attempt} · started {timestampET(e.started)}</>}>
+        subtitle={<>{[r.plan ?? "Paper account", ...(phaseFact(r) === r.plan ? [] : [phaseFact(r)])].join(" · ")} · attempt {e.attempt} · {Number.isFinite(timeOf(e.started)) ? `started ${timestampET(e.started)}` : "no market data yet"}</>}>
         <button type="button" className="trade-button" onClick={() => setResetting("")} disabled={!trading.enabled}>
           {e.enabled ? "New attempt" : "Start an evaluation"}
         </button>
       </PageHeader>
+      <NotUpdating error={account.error} />
       {data.costs && <p className="text-sm text-muted">Program costs so far: {formatMoney(data.costs.total)} ·
         evaluation {formatMoney(data.costs.evaluation)}, resets {formatMoney(data.costs.reset)}, activation {formatMoney(data.costs.activation)} ·
         payouts received {formatMoney(data.costs.payouts_received)} · net after payouts {formatMoney(data.costs.net)}</p>}
@@ -176,8 +179,9 @@ function Dashboard({ trading }: { trading: TradingStatus }) {
       {e.enabled && e.status === "active" && <PassOddsCard />}
       <div className="grid min-w-0 gap-3 xl:grid-cols-[minmax(0,1fr)_18rem]">
         <Panel title="Equity" actions={<span className="text-[11px] text-muted">{e.days.length ? `${e.days.length} finished day${e.days.length === 1 ? "" : "s"}` : "first day"}</span>}>
-          <LineChart series={chart.series} references={chart.references} xTicks={chart.ticks} height={300} marginLeft={64}
+          {chart.series.length ? <LineChart series={chart.series} references={chart.references} xTicks={chart.ticks} height={300} marginLeft={64}
             formatX={(x) => dayFormat.format(x)} formatY={(y) => money(y)} />
+            : <p className="py-8 text-center text-sm text-muted">No market data yet.</p>}
           <div className="mt-2 flex flex-wrap gap-4 text-[11px] text-muted">
             <span className="flex items-center gap-1.5"><span className="h-0.5 w-4 bg-[var(--chart-1)]" />Equity</span>
             {e.target_equity != null && <span className="flex items-center gap-1.5"><span className="h-0 w-4 border-t border-dashed border-bullish" />Profit target</span>}
@@ -209,12 +213,12 @@ function Dashboard({ trading }: { trading: TradingStatus }) {
 
       <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border text-xs sm:grid-cols-3 xl:grid-cols-6">
         {([
-          ["Started", timestampET(e.started)],
+          ["Started", timestampET(e.started, "No data yet")],
           ["Plan", r.plan ?? "Paper account"],
           ["Starting balance", formatMoney(e.starting_balance)],
           ["Drawdown", r.max_drawdown ? `${formatMoney(r.max_drawdown, 0)} · ${floorMode}` : "None"],
           ["Buying power", formatMoney(data.buying_power.available)],
-          ["Updated", timestampET(data.time)],
+          ["Updated", timestampET(data.time, "No data yet")],
         ] as const).map(([label, value]) => (
           <div key={label} className="min-w-0 bg-panel px-3 py-2">
             <dt className="text-[10px] uppercase tracking-wide text-muted">{label}</dt>

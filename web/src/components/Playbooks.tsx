@@ -2,6 +2,7 @@ import { useActionApi } from "../api/action-client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 
+import { useHeldQuery } from "../api/held"
 import { useLive } from "../api/live"
 import { useRefreshTrading } from "../api/trading"
 import { timestampET } from "../lib/freshness"
@@ -13,8 +14,9 @@ import { Panel } from "./ui"
 export function usePlaybooks() {
   const api = useActionApi()
   const live = useLive()
-  return useQuery({ queryKey: ["playbooks", live.accountScope, live.trading?.account_version],
-    queryFn: ({ signal }) => api.playbooks(signal), enabled: live.trading?.enabled === true, refetchInterval: 3000, retry: false })
+  return useHeldQuery({ queryKey: ["playbooks", live.accountScope, live.trading?.account_version],
+    queryFn: ({ signal }) => api.playbooks(signal), enabled: live.trading?.enabled === true, refetchInterval: 3000, retry: false,
+    placeholderData: (previous, prior) => prior?.queryKey[1] === live.accountScope ? previous : undefined }, ["playbooks"])
 }
 export function AutoPlaybookIndicator() {
   const live = useLive()

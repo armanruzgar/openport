@@ -1,9 +1,10 @@
 import type { EquitySample } from "../api/trading-types"
 import type { Marker, Series } from "../charts/LineChart"
+import { timeOf } from "./format"
 
 /** No interpolation across missing minutes, attempt changes or restarts. */
 export function intradayEquity(samples: readonly EquitySample[], day: string, attempt?: number): { series: Series[]; markers: Marker[] } {
-  const rows = samples.filter((s) => s.day === day && (attempt == null || s.attempt === attempt) && Number.isFinite(Date.parse(s.time))).sort((a, b) => Date.parse(a.time) - Date.parse(b.time))
+  const rows = samples.filter((s) => s.day === day && (attempt == null || s.attempt === attempt) && Number.isFinite(timeOf(s.time))).sort((a, b) => Date.parse(a.time) - Date.parse(b.time))
   const definitions = [
     ["equity", "Equity", "var(--chart-1)"], ["floor", "Drawdown floor", "var(--bearish)"],
     ["target", "Profit target", "var(--bullish)"], ["tomorrow_floor", "Tomorrow's floor if closed now", "var(--warn)"],
@@ -37,7 +38,7 @@ export function intradayEquity(samples: readonly EquitySample[], day: string, at
 
 /** Observed Greeks only; unavailable valuations and gaps break the line. */
 export function riskHistory(samples: readonly EquitySample[], metric: keyof import("../api/trading-types").EquityRisk, day?: string): Series[] {
-  const rows = samples.filter((s) => (!day || s.day === day) && Number.isFinite(Date.parse(s.time)))
+  const rows = samples.filter((s) => (!day || s.day === day) && Number.isFinite(timeOf(s.time)))
     .sort((a, b) => Date.parse(a.time) - Date.parse(b.time))
   const points: Series["points"] = []
   rows.forEach((row, i) => {

@@ -7,7 +7,9 @@ import type { Account, Money, SizeScalingStatus, Payout, PayoutReviewOutcome, Pa
 import { ResetDialog } from "../components/ResetDialog"
 import { evaluationBadge } from "../components/Sidebar"
 import { TradingError, WriteAccess, writeBlocked } from "../components/TradingControls"
+import { NotUpdating } from "../components/NotUpdating"
 import { Badge, Check, Empty, PageHeader, Panel, Tile, toneOf, toneText } from "../components/ui"
+import { timeOf } from "../lib/format"
 import { timestampET } from "../lib/freshness"
 import { cycleDays, lockReason, offeredPlans, payoutAmountError, payoutBestDayShare, payoutCap, payoutChecks, unlockedNextPlan } from "../lib/payouts"
 import { useRoute } from "../lib/route"
@@ -27,14 +29,15 @@ function Payouts({ trading }: { trading: TradingStatus }) {
   const plans = usePlans()
   const [start, setStart] = useState<string | null>(null)
   const data = account.data
-  if (account.error) return <TradingError error={account.error} />
+  if (account.error && !account.data) return <TradingError error={account.error} />
   if (!data) return <Empty>Loading payouts…</Empty>
   const list = offeredPlans(plans.data?.plans ?? [], data)
   return (
     <div className="min-w-0 space-y-4">
       <PageHeader title={<span className="flex flex-wrap items-center gap-2">Payouts {evaluationBadge(data, data.rules.plan)}</span>}
-        subtitle={data.payout ? <>{data.rules.plan} · payout cycle since {timestampET(data.evaluation.cycle_started)}</>
+        subtitle={data.payout ? <>{data.rules.plan} · {Number.isFinite(timeOf(data.evaluation.cycle_started)) ? `payout cycle since ${timestampET(data.evaluation.cycle_started)}` : "no market data yet"}</>
           : "Withdraw profits from a funded account"} />
+      <NotUpdating error={account.error} />
       {data.payout ? <Funded trading={trading} account={data} status={data.payout} />
         : <NotFunded trading={trading} account={data} plans={list} onStart={setStart} />}
       {data.evaluation.payouts.length > 0 && <History payouts={data.evaluation.payouts} split={data.rules.payouts?.split_percent} />}

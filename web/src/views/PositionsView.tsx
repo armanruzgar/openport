@@ -1,9 +1,9 @@
 import { shortcutAllowed } from "../lib/keyboard"
 import { ActionDestination, useActionDestination } from "../api/action-destination"
 import { useActionApi } from "../api/action-client"
-import { useQuery } from "@tanstack/react-query"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 
+import { useHeldQuery } from "../api/held"
 import { marketNow, useLive } from "../api/live"
 import { useAccount, useAllOrders, useRefreshTrading, useTradingQueries } from "../api/trading"
 import type { ClosedAttribution, Lifetime, Order, Position, Risk, StockHolding, TradingStatus } from "../api/trading-types"
@@ -24,7 +24,7 @@ import { WhatIfPanel } from "../components/WhatIfPanel"
 import { ScenarioPanel } from "../components/ScenarioGrid"
 import { TradingError, WriteAccess, writeBlocked } from "../components/TradingControls"
 import { Badge, Empty, PageHeader, Panel, Tile, toneOf, toneText } from "../components/ui"
-import { fixed, isNum, signedPercent } from "../lib/format"
+import { fixed, isNum, signedPercent, timeOf } from "../lib/format"
 import { timestampET } from "../lib/freshness"
 import { attributionParts, describeAttribution } from "../lib/attribution"
 import { matchingPayload } from "../lib/payload"
@@ -61,14 +61,14 @@ export function CloseTicket({ position, trading, onClose }: { position: Position
   const api = useActionApi()
   const { version } = useLive()
   const expiry = `${position.expiry}${position.settlement}`
-  const chain = useQuery({
+  const chain = useHeldQuery({
     queryKey: ["chain", position.underlying, expiry, 0, version(position.underlying)],
     queryFn: ({ signal }) => api.chain(position.underlying, expiry, 0, signal),
     placeholderData: (previous) => matchingPayload(previous, position.underlying, expiry),
-  })
+  }, ["chain", position.underlying, expiry])
   const row = chain.data?.strikes.find((r) => r.strike === position.strike)
   const quote = row?.[position.type] ?? null
-  if (!chain.data) return chain.isError ? <TradingError error={chain.error} /> : null
+  if (!chain.data) return chain.error ? <TradingError error={chain.error} /> : null
   const long = position.quantity > 0
   return <ActionDestination value={destination}><OrderTicket trading={trading} quote={quote} onClose={onClose} smile={chain.data.strikes} selection={{
     symbol: position.symbol, underlying: position.underlying, expiry: chain.data.expiry, strike: position.strike,
@@ -283,7 +283,7 @@ function PositionsAccount({ trading }: { trading: TradingStatus }) {
         <Tile label="Cash" value={formatMoney(data.cash)} />
         <Tile label="Realized" value={signedMoney(data.realised)} tone={toneOf(data.realised)} detail={`fees ${formatMoney(data.fees)}`} />
       </div>
-      <p className="text-[11px] text-muted">Valued {timestampET(data.time)}</p>
+      <p className="text-[11px] text-muted">{Number.isFinite(timeOf(data.time)) ? `Valued ${timestampET(data.time)}` : "No market data yet"}</p>
       {groups.length > 0 && <Panel title={`Strategies · ${groups.length}`}><Strategies groups={groups} trading={trading} now={marketNow(live)} /></Panel>}
       <Panel title={`Open positions · ${data.positions.length}`} actions={trading.enabled && (data.positions.length > 0 || (data.stocks?.length ?? 0) > 0) ? <>
         {data.positions.length > 1 && <>

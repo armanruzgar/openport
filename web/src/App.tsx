@@ -13,14 +13,14 @@ import { UpdateNotice } from "./components/UpdateNotice"
 import { ReplayBanner } from "./components/ReplayBanner"
 import { Welcome, welcome } from "./components/Welcome"
 import { Sidebar, viewLabels } from "./components/Sidebar"
-import { Empty } from "./components/ui"
+import { Empty, PageTitles } from "./components/ui"
 import { ErrorBoundary } from "./components/ErrorBoundary"
 import { shortcutAllowed } from "./lib/keyboard"
 import { HotkeyHelp, Popout, Workspaces } from "./components/TerminalTools"
 import { SymbolSearch, Watchlist } from "./components/Watchlist"
 import { ChartView } from "./views/ChartView"
 import { payoutsVisible } from "./lib/payouts"
-import { accountViews, navigableViews, useRoute } from "./lib/route"
+import { accountViews, navigableViews, useRoute, type Route } from "./lib/route"
 import { matchingPayload } from "./lib/payload"
 import { defaultExpiry } from "./lib/expiry"
 import { BriefView } from "./views/BriefView"
@@ -38,7 +38,7 @@ import { RulesView } from "./views/RulesView"
 import { TradeView } from "./views/TradeView"
 
 export function App() {
-  const [route, navigate] = useRoute()
+  const [route, setRoute] = useRoute()
   const live = useLive()
   const queryClient = useQueryClient()
   const [help, setHelp] = useState(false)
@@ -46,9 +46,13 @@ export function App() {
   const [split, setSplit] = useState(false)
   const [menu, setMenu] = useState(false)
   const closeMenu = useCallback(() => setMenu(false), [])
+  const [titles, setTitles] = useState(0)
+  const claimTitle = useCallback(() => { setTitles((n) => n + 1); return () => setTitles((n) => n - 1) }, [])
   const storage = live.accounts.find((account) => account.id === live.account)
   const symbols = (live.tick?.underlyings ?? live.status?.underlyings ?? []).map((u) => u.symbol)
   const symbol = route.symbol && symbols.includes(route.symbol) ? route.symbol : (symbols[0] ?? null)
+  // A link without a symbol shows the first one, and says so once the trader moves from it.
+  const navigate = useCallback((patch: Partial<Route>) => setRoute(route.symbol || !symbol ? patch : { symbol, ...patch }), [setRoute, route.symbol, symbol])
   const payouts = payoutsVisible(useAccount().data)
   // Account pages need a paper-trading server; analytics-only servers land on Trade.
   const view = accountViews.includes(route.view) && !live.trading ? "chain"
@@ -151,9 +155,12 @@ export function App() {
           <Watchlist onSymbol={(s) => navigate({ symbol: s, expiry: null })} />
           <div className={split && (view === "positions" || view === "orders") ? "grid min-w-0 gap-4 2xl:grid-cols-2" : ""}>
             {/* A page that fails to render stays a message in its place: the sidebar, header and kill switch keep working. */}
-            <div className="min-w-0"><ErrorBoundary label={viewLabels[view]} resetKey={`${view}:${symbol ?? ""}`}>{content}</ErrorBoundary></div>
+            <div className="min-w-0">
+              {titles === 0 && <h1 className="sr-only">{viewLabels[view]}</h1>}
+              <PageTitles value={claimTitle}><ErrorBoundary label={viewLabels[view]} resetKey={`${view}:${symbol ?? ""}`}>{content}</ErrorBoundary></PageTitles>
+            </div>
             {split && (view === "positions" || view === "orders") && <div className="hidden min-w-0 2xl:block">
-              <ErrorBoundary label={view === "positions" ? viewLabels.orders : viewLabels.positions} resetKey={view}>{view === "positions" ? <OrdersView /> : <PositionsView />}</ErrorBoundary>
+              <PageTitles value={null}><ErrorBoundary label={view === "positions" ? viewLabels.orders : viewLabels.positions} resetKey={view}>{view === "positions" ? <OrdersView /> : <PositionsView />}</ErrorBoundary></PageTitles>
             </div>}
           </div>
         </main>

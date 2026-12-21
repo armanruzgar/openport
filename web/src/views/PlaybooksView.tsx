@@ -9,6 +9,7 @@ import { TradingError, WriteAccess, writeBlocked } from "../components/TradingCo
 import { Dialog } from "../components/Dialog"
 import type { BacktestState } from "../api/backtest-types"
 import { timestampET } from "../lib/freshness"
+import { NotUpdating } from "../components/NotUpdating"
 import { Empty, PageHeader, Panel } from "../components/ui"
 import { formatMoney } from "../lib/trading"
 import { useWriteToken } from "../lib/write-token"
@@ -90,7 +91,7 @@ function Playbooks() {
     try { await work(); if (close) setEditing(null); await client.invalidateQueries({ queryKey: ["playbooks"] }) }
     catch (failure) { setError(failure) } finally { setBusy(false) }
   }
-  if (query.error) return <TradingError error={query.error} />
+  if (query.error && !query.data) return <TradingError error={query.error} />
   if (!query.data) return <Empty>{trading.enabled ? "Loading playbooks…" : trading.reason ?? "Paper trading is unavailable"}</Empty>
   const data = query.data
   const definitions = Object.values(data.definitions).filter((item) => !item.deleted).map((item) => item.versions.at(-1)!)
@@ -102,6 +103,7 @@ function Playbooks() {
       <button className="trade-button" disabled={!!blocked || busy} onClick={() => { setEditing(JSON.stringify(newPlaybookDraft(Object.keys(data.definitions)), null, 2)); setError(null) }}>New playbook</button>
     </PageHeader>
     <WriteAccess trading={trading} />
+    <NotUpdating error={query.error} />
     <p className="text-xs text-muted">Orders and fills are simulated. Auto sends orders automatically on paper, including live accounts. All times are New York time.</p>
     {error != null && <TradingError error={error} />}
     <div className="grid gap-3 lg:grid-cols-2">{definitions.map((definition) => <Panel key={definition.id} title={`${definition.name} · v${definition.version}`}>

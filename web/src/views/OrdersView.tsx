@@ -9,6 +9,7 @@ import { OrderDetailDialog } from "../components/OrderDetail"
 import { WorkingShareOrders } from "../components/StockActions"
 import { TradingError, WriteAccess, writeBlocked } from "../components/TradingControls"
 import { Badge, Empty, PageHeader, Panel, Segmented, type Tone } from "../components/ui"
+import { timeOf } from "../lib/format"
 import { newYorkDate, orderLabel, osiLabel } from "../lib/journal"
 import { editable, isOpen, reasonEvidence } from "../lib/orders"
 import { describeChain, describeTrigger } from "../lib/ticket"
@@ -25,7 +26,7 @@ const statusLabel: Record<Order["status"], string> = {
 }
 /** "09:33:15 ET": the 24-hour New York clock the header, Dashboard and Positions use. */
 const timeFormat = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
-const timeET = (iso: string) => Number.isFinite(Date.parse(iso)) ? `${timeFormat.format(Date.parse(iso))} ET` : "—"
+const timeET = (iso: string) => Number.isFinite(timeOf(iso)) ? `${timeFormat.format(timeOf(iso))} ET` : "—"
 const dayFormat = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", year: "numeric" })
 /** A multi-leg net price: "$1.20 db" or "$0.80 cr". */
 export function netLabel(value: string): string {
@@ -38,11 +39,11 @@ export const open = (order: Order) => order.status === "working" || order.status
 export function groupByDay<T>(items: readonly T[], time: (item: T) => string): { day: string; label: string; items: T[] }[] {
   const groups: { day: string; label: string; items: T[] }[] = []
   for (const item of items) {
-    const iso = time(item)
-    const day = newYorkDate(iso)?.date ?? "unknown"
+    const iso = time(item), known = Number.isFinite(timeOf(iso))
+    const day = known ? newYorkDate(iso)!.date : "unknown"
     let group = groups[groups.length - 1]
     if (!group || group.day !== day) {
-      group = { day, label: Number.isFinite(Date.parse(iso)) ? dayFormat.format(Date.parse(iso)) : "Unknown date", items: [] }
+      group = { day, label: known ? dayFormat.format(timeOf(iso)) : "No market data yet", items: [] }
       groups.push(group)
     }
     group.items.push(item)

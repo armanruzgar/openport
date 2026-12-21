@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { useMemo, useState } from "react"
 import { api } from "../api/client"
+import { useHeldQuery } from "../api/held"
 import { useLive } from "../api/live"
 import { LineChart, type Series } from "../charts/LineChart"
 import { VolatilityDetails, VolatilitySummary } from "../components/VolatilityMetrics"
@@ -10,6 +11,7 @@ import { EarningsPanel } from "../components/EarningsPanel"
 import { volatilityTerm, volPoints } from "../lib/volatility"
 import { SviTable } from "../components/SviTable"
 import { SabrTable } from "../components/SabrTable"
+import { NotUpdating } from "../components/NotUpdating"
 import { Empty, Panel, Segmented } from "../components/ui"
 import { days, expiryLabel, fixed, isNum, pct, price, vol } from "../lib/format"
 import { comparisonLabels, comparisonSeries, smileSeries, type SmileMode } from "../lib/svi"
@@ -32,22 +34,22 @@ export function SmileView({ symbol }: { symbol: string }) {
   const [sabr, setSabr] = useState<"off" | 1 | 0.5 | "fit">("off")
   const sabrBeta = sabr === "off" ? undefined : sabr
 
-  const surface = useQuery({
+  const surface = useHeldQuery({
     queryKey: ["surface", symbol, expiries, window, version, ...(sabrBeta == null ? [] : [sabrBeta])],
     queryFn: ({ signal }) => api.surface(symbol, expiries, window, signal, sabrBeta),
     placeholderData: (previous) => matchingPayload(previous, symbol),
-  })
-  const summary = useQuery({
+  }, ["surface", symbol, expiries, window, sabrBeta])
+  const summary = useHeldQuery({
     queryKey: ["summary", symbol, version],
     queryFn: ({ signal }) => api.summary(symbol, signal),
     placeholderData: (previous) => matchingPayload(previous, symbol),
-  })
-  const volatility = useQuery({
+  }, ["summary", symbol])
+  const volatility = useHeldQuery({
     queryKey: ["volatility", symbol, version, live.account],
     queryFn: ({ signal }) => api.volatility(symbol, signal),
     refetchInterval: 60_000,
     placeholderData: (previous, query) => query?.queryKey[3] === live.account ? matchingPayload(previous, symbol) : undefined,
-  })
+  }, ["volatility", symbol, live.account])
   const volatilityData = matchingPayload(volatility.data, symbol)
   const history = useQuery({
     queryKey: ["volatility-series", symbol, Math.floor(Date.parse(volatilityData?.as_of ?? "") / 60_000) || 0],
@@ -85,10 +87,11 @@ export function SmileView({ symbol }: { symbol: string }) {
     ? isNum(spot) ? [{ x: spot, label: `spot ${price(spot)}`, color: "var(--warn)" }] : []
     : [{ x: 0, label: "forward", color: "var(--warn)" }]
 
-  if (surface.isError) return <Empty>{marketDataError(surface.error, symbol, live.underlyings.find((u) => u.symbol === symbol), live.status?.feed.state)}</Empty>
+  if (surface.error && !surfaceData) return <Empty>{marketDataError(surface.error, symbol, live.underlyings.find((u) => u.symbol === symbol), live.status?.feed.state)}</Empty>
   return (
     <div className="grid gap-3 xl:grid-cols-[2fr_1fr]">
-      {volatilityData ? <VolatilitySummary data={volatilityData} /> : <div className="text-xs text-muted xl:col-span-2">{volatility.isError ? `Volatility metrics unavailable: ${errorText(volatility.error)}` : "Loading volatility metrics…"}</div>}
+      <NotUpdating error={surface.error} className="xl:col-span-2" />
+      {volatilityData ? <VolatilitySummary data={volatilityData} /> : <div className="text-xs text-muted xl:col-span-2">{volatility.error ? `Volatility metrics unavailable: ${errorText(volatility.error)}` : "Loading volatility metrics…"}</div>}
       {volatilityData && <VolatilityHistory data={volatilityData} history={matchingPayload(history.data, symbol)} error={history.isError ? errorText(history.error) : undefined} />}
       <Panel
         title="Volatility smile"

@@ -4,13 +4,14 @@ import { act, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { liveState, useLive } from "../api/live"
-import { useDeliveries, useFills } from "../api/trading"
+import { tradingQueries, useDeliveries, useFills } from "../api/trading"
 import type { DividendPaid, Fill, StockFill } from "../api/trading-types"
+import { activeAccount } from "../lib/active-account"
 import { alertStore, noAlerts } from "../lib/alerts"
 import { notificationHistory } from "../lib/notification-history"
 import { toasts } from "../lib/notify"
-import { fill, status } from "../test/trading-fixtures"
-import { AlertsDialog, AlertWatcher, Toasts } from "./Alerts"
+import { account, fill, risk, status } from "../test/trading-fixtures"
+import { AlertsButton, AlertsDialog, AlertWatcher, Toasts } from "./Alerts"
 
 vi.mock("../api/live", async (original) => ({ ...await original<typeof import("../api/live")>(), useLive: vi.fn() }))
 vi.mock("../api/trading", async (original) => ({ ...await original<typeof import("../api/trading")>(), useFills: vi.fn(), useDeliveries: vi.fn() }))
@@ -197,4 +198,31 @@ it("retains all newly observed fills even when toast notifications are off", asy
   await render(<AlertWatcher />)
   expect(notificationHistory.get().filter((entry) => entry.kind === "fill")).toHaveLength(5)
   expect(titles()).toEqual([])
+})
+
+it("files a replay's rule alerts under the replay, whichever live account is active", async () => {
+  activeAccount.set("alpha")
+  vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})))
+  live(5000, "replay")
+  const keys = tradingQueries(0, "17", true)
+  client.setQueryData(keys.account.queryKey, { ...account, evaluation: { ...account.evaluation, drawdown_buffer: "400.00" } })
+  client.setQueryData(keys.risk.queryKey, risk)
+  try {
+    await render(<><AlertWatcher /><AlertsButton /></>)
+    const button = host.querySelector<HTMLButtonElement>('button[aria-label*="otifications"]')!
+    await act(async () => button.click())
+    expect(host.querySelector("#notification-center")?.textContent).toContain("Floor room below 50%")
+  } finally { activeAccount.set("main"); client.clear() }
+})
+
+it("raises no rule alert before the account has had market data", async () => {
+  vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})))
+  live(5000)
+  const keys = tradingQueries(0, "17", true)
+  client.setQueryData(keys.account.queryKey, { ...account, time: null, evaluation: { ...account.evaluation, started: null, day: null } })
+  client.setQueryData(keys.risk.queryKey, { ...risk, time: null, pending_applied_day: null })
+  try {
+    await render(<AlertWatcher />)
+    expect(titles()).toEqual([])
+  } finally { client.clear() }
 })

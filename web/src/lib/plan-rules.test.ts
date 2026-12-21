@@ -189,6 +189,8 @@ describe("time and instrument rules", () => {
     for (const time of ["2026-09-22T13:30:00Z", "2026-09-22T19:59:59Z", "2026-12-01T14:30:00Z"])
       expect(planEntryNotice(restricted, "SPX", time, false)).toBeNull()
     expect(planEntryNotice(rules, "SPY", account.time, false)).toBeNull()
+    // Before any market data there is no New York hour to be outside of.
+    for (const time of [null, "1970-01-01T00:00:00.000Z"]) expect(planEntryNotice(restricted, "SPX", time, false)).toBeNull()
   })
   it("shows deadlines only while active and warns within seven inactivity days", () => {
     const e = { ...account.evaluation, days_left: 3, deadline: "2026-09-25", inactive_days: 7, inactivity_deadline: "2026-09-29" }

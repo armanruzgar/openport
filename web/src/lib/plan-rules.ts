@@ -1,4 +1,5 @@
 import type { Account, AccountRules, DailyLossBasis, Evaluation, EventWindow, Money, Objective, PlanEvent, SizeScaling } from "../api/trading-types"
+import { timeOf } from "./format"
 import { compareMoney, ruleMoney, validMoney, formatMoney, subtractMoney } from "./trading"
 import { newYorkDate } from "./journal"
 
@@ -208,12 +209,12 @@ export function flatRuleNotice(r: AccountRules | undefined): string | null {
   return parts.length ? parts.join(" ") : null
 }
 /** Ticket checks use the account's market clock, including paused and delayed feeds. */
-export function planEntryNotice(r: AccountRules | undefined, underlying: string, time: string | undefined, reducing: boolean, account?: Pick<Account, "time" | "evaluation"> | null): string | null {
+export function planEntryNotice(r: AccountRules | undefined, underlying: string, time: string | null | undefined, reducing: boolean, account?: Pick<Account, "time" | "evaluation"> | null): string | null {
   if (!r || reducing) return null
-  const flat = account?.evaluation.flat_now != null && Date.parse(account.time) === Date.parse(time ?? "")
+  const flat = account?.evaluation.flat_now != null && timeOf(account.time) === timeOf(time)
     ? account.evaluation.flat_now : flatNow(r, time)
   if (flat) return "FLAT_TIME: Flat time passed; openings blocked until the day ends. Closing orders still work."
-  const timestamp = Date.parse(time ?? "")
+  const timestamp = timeOf(time)
   for (const e of r.events ?? []) {
     if (e.kind !== "news" || (e.symbol && e.symbol !== underlying) || !(r.news_before_minutes || r.news_after_minutes)) continue
     const at = Date.parse(e.time), end = at + (r.news_after_minutes ?? 0) * 60_000
@@ -234,18 +235,18 @@ export function planEntryNotice(r: AccountRules | undefined, underlying: string,
   }
   return null
 }
-export function flatNow(r: AccountRules, time: string | undefined): boolean {
-  const timestamp = Date.parse(time ?? "")
+export function flatNow(r: AccountRules, time: string | null | undefined): boolean {
+  const timestamp = timeOf(time)
   if (!r.flat_time || !Number.isFinite(timestamp)) return false
   const day = newYorkDate(time!)
   if (!day || day.weekday === 0 || day.weekday === 6) return false
   const clock = planClock.format(timestamp)
   return clock >= r.flat_time && clock < dayEnd(r)
 }
-export function timeRuleNotices(e: Evaluation, r: AccountRules, time?: string): string[] {
+export function timeRuleNotices(e: Evaluation, r: AccountRules, time?: string | null): string[] {
   if (e.status !== "active") return []
   const minute = (clock: string) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3))
-  const timestamp = Date.parse(time ?? "")
+  const timestamp = timeOf(time)
   // No countdown on a day without a session: the server knows holidays; older ones
   // leave only weekends to go by.
   const weekday = newYorkDate(time ?? "")?.weekday
@@ -269,8 +270,8 @@ export function timeRuleNotices(e: Evaluation, r: AccountRules, time?: string): 
 
 /** The newest known market timestamp, without consulting the wall clock. */
 export function planMarketTime(...times: (string | null | undefined)[]): string | undefined {
-  return times.filter((time): time is string => !!time && Number.isFinite(Date.parse(time)))
-    .sort((a, b) => Date.parse(b) - Date.parse(a))[0]
+  return times.filter((time): time is string => Number.isFinite(timeOf(time)))
+    .sort((a, b) => timeOf(b) - timeOf(a))[0]
 }
 
 export interface SizeScalingForm {

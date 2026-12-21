@@ -3,6 +3,7 @@ import { useRef, useState } from "react"
 
 import { useRefreshTrading, useTradingSession } from "../api/trading"
 import type { KillChange, KillState, TradingStatus } from "../api/trading-types"
+import { timeOf } from "../lib/format"
 import { useWriteToken } from "../lib/write-token"
 import { Dialog } from "./Dialog"
 import { TradingError, writeBlocked } from "./TradingControls"
@@ -50,7 +51,7 @@ export function KillSwitch({ kill, trading }: { kill: KillState; trading: Tradin
       <summary className="cursor-pointer">History · {kill.history.length}</summary>
       <ol className="mt-1 space-y-0.5">
         {[...kill.history].reverse().slice(0, 10).map((change, index) => <li key={index} className="break-words">
-          <span className="text-faint">{Number.isFinite(Date.parse(change.time)) ? timeFormat.format(Date.parse(change.time)) : change.time} ET</span>{" "}
+          <span className="text-faint">{Number.isFinite(timeOf(change.time)) ? `${timeFormat.format(timeOf(change.time))} ET` : "No data yet:"}</span>{" "}
           {killChangeText(change)} <span className="text-faint">· {change.actor}</span>
         </li>)}
       </ol>

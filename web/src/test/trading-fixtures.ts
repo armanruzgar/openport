@@ -33,7 +33,7 @@ export const order: Order = {
   reason: null, accepted_at: time, day_end: "2026-09-23T20:15:00Z",
 }
 export const fill: Fill = { id: "fill-1", order_id: order.id, symbol: quote.symbol!, underlying: "SPX", side: "buy", quantity: 2, price: "4.60", fee: "1.30", quote_time: time, time }
-export const portfolio: Portfolio = {
+export const portfolio: Portfolio & { time: string } = {
   account_version: "17", time, cash: "99078.70", equity: "99988.70", start_of_day_equity: "100000.00", day_pnl: "-11.30",
   realised: "0.00", unrealised: "-10.00", fees: "1.30", valuation_complete: false, quality_flags: ["AWAITING_SETTLEMENT"],
   positions: [{
@@ -62,7 +62,7 @@ export const risk: Risk = {
     clamped: [[true, false, false, false, false], [], [], [], []], complete: false },
 }
 
-export const account: Account = {
+export const account: Account & { time: string; evaluation: { day: string; started: string } } = {
   account_version: "17", time,
   rules: { plan: "Intraday 100K", phase: "evaluation", profit_target: "10000.00", max_drawdown: "5000.00", drawdown_mode: "intraday",
     lock_balance: null, buy_only: true, buying_power: true, expiry_cutoff_seconds: 300, payouts: null },

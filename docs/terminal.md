@@ -124,7 +124,8 @@ at that level; adding the alert still requires the form's confirmation.
 
 Up to 100 drawings are stored per symbol. Trendlines retain their actual candle
 timestamps across intervals and are shown when both anchors are in the loaded
-history. Annotations are user input, not market observations.
+history. Annotations are user input, not market observations. Windows on the same symbol
+share its drawings, and its Analyze candidates: each adds to what the others have saved.
 
 ## Multiple monitors
 

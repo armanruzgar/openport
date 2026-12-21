@@ -10,10 +10,11 @@ import type { Position, Side, StockHolding, StockOrder, StockOrderRequest, Stock
 import { describeAttribution } from "../lib/attribution"
 import { fixed, isNum } from "../lib/format"
 import { contractLabel } from "../lib/journal"
+import { useDecimalText } from "../lib/decimal"
 import { deliversShares, formatMoney, signedMoney } from "../lib/trading"
 import { Dialog } from "./Dialog"
 import { useClientOrderId, useWrite } from "./OrderActions"
-import { TradingError, WriteAccess } from "./TradingControls"
+import { TradingError, unanswered, WriteAccess } from "./TradingControls"
 import { Badge, Segmented, toneOf, toneText } from "./ui"
 
 const dollars = (value: number) => formatMoney(value.toFixed(2))
@@ -77,6 +78,22 @@ export function SharesTable({ stocks, onClose, onTrade }: {
   </div>
 }
 
+/**
+ * Runs an immediate share trade or an exercise. These carry no client order ID, so the
+ * server would do one sent again a second time: once an answer is lost, `lost` holds the
+ * dialog's button, and Positions says what happened.
+ */
+function useImmediate(trading: TradingStatus) {
+  const write = useWrite(trading)
+  const [lost, setLost] = useState(false)
+  const once = (request: () => Promise<unknown>, done: () => void) => write.run(async () => {
+    try { await request() } catch (failure) { setLost(unanswered(failure)); throw failure }
+  }, done)
+  return { ...write, once, lost }
+}
+const LostAnswer = ({ what }: { what: string }) => <p role="status" className="text-xs text-warn">
+  No answer came back, so {what} may have gone through. Check Positions for the result; if nothing changed, close this dialog and open it again.</p>
+
 /** What a share trade does to the shares held: "opens", "adds to", "reduces", "closes" or "reverses". */
 export function shareEffect(held: number, side: Side, shares: number): "opens" | "adds to" | "reduces" | "closes" | "reverses" {
   const signed = side === "buy" ? shares : -shares
@@ -95,7 +112,7 @@ export function TradeSharesDialog({ initial, initialSide = "buy", initialShares 
   initial?: string; initialSide?: Side; initialShares?: number; trading: TradingStatus; onClose: () => void
 }) {
   const api = useActionApi()
-  const write = useWrite(trading)
+  const write = useImmediate(trading)
   const { underlyings, accountScope, source, replay, status: feedStatus } = useLive()
   const token = useWriteToken()
   const portfolio = usePortfolio().data
@@ -108,14 +125,14 @@ export function TradeSharesDialog({ initial, initialSide = "buy", initialShares 
   const [shares, setShares] = useState(String(initialShares))
   // "now" trades at the price at once; the others place a working order.
   const [kind, setKind] = useState<"now" | StockOrderType>("now")
-  const [limit, setLimit] = useState("")
-  const [stop, setStop] = useState("")
+  const [typedLimit, setLimit, limit] = useDecimalText()
+  const [typedStop, setStop, stop] = useDecimalText()
   const [tif, setTif] = useState<"day" | "gtc">("day")
   const [extended, setExtended] = useState(false)
   // Only a feed with its own premarket and after-hours prints can fill an extended-hours limit.
   const extendedPrints = feedStatus?.provider.extended_hours_prints === true
-  const [stopLoss, setStopLoss] = useState("")
-  const [takeProfit, setTakeProfit] = useState("")
+  const [typedStopLoss, setStopLoss, stopLoss] = useDecimalText()
+  const [typedTakeProfit, setTakeProfit, takeProfit] = useDecimalText()
   const clientIds = useClientOrderId()
   const n = Number(shares)
   const working = kind !== "now"
@@ -152,7 +169,7 @@ export function TradeSharesDialog({ initial, initialSide = "buy", initialShares 
     retry: false,
   })
   const submit = () => {
-    if (!order) return void write.run(() => api.tradeStock(symbol, side, n, trading.write), onClose)
+    if (!order) return void write.once(() => api.tradeStock(symbol, side, n, trading.write), onClose)
     // The same terms keep their client order ID, so a retry after an interrupted
     // response is answered once; changed terms, as after a rejection, take a new one,
     // since the server keeps a rejected order under its ID and refuses other terms there.
@@ -175,9 +192,9 @@ export function TradeSharesDialog({ initial, initialSide = "buy", initialShares 
         </select></label>
       {working && <div className="grid grid-cols-2 gap-2">
         {needsStop && <label className="trade-label">Stop price ($)
-          <input className="trade-input" inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} /></label>}
+          <input className="trade-input" inputMode="decimal" value={typedStop} onChange={(e) => setStop(e.target.value)} /></label>}
         {needsLimit && <label className="trade-label">Limit price ($)
-          <input className="trade-input" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} /></label>}
+          <input className="trade-input" inputMode="decimal" value={typedLimit} onChange={(e) => setLimit(e.target.value)} /></label>}
         <label className="trade-label">Time in force
           <select className="trade-input" value={tif} onChange={(e) => setTif(e.target.value as "day" | "gtc")}>
             <option value="day">DAY</option><option value="gtc">GTC</option></select></label>
@@ -185,9 +202,9 @@ export function TradeSharesDialog({ initial, initialSide = "buy", initialShares 
           <label className="flex items-center gap-2"><input type="checkbox" disabled={!extendedPrints} checked={extended && extendedPrints} onChange={(e) => setExtended(e.target.checked)} />Extended hours</label>
           {!extendedPrints && <p className="mt-1 text-muted">{feedStatus?.provider.name ?? "This feed"} delivers no premarket or after-hours prints, so an extended-hours limit could not fill here.</p>}</div>}
         <label className="trade-label">Bracket stop-loss ($)
-          <input className="trade-input" inputMode="decimal" value={stopLoss} onChange={(e) => setStopLoss(e.target.value)} placeholder="Optional" /></label>
+          <input className="trade-input" inputMode="decimal" value={typedStopLoss} onChange={(e) => setStopLoss(e.target.value)} placeholder="Optional" /></label>
         <label className="trade-label">Bracket take-profit ($)
-          <input className="trade-input" inputMode="decimal" value={takeProfit} onChange={(e) => setTakeProfit(e.target.value)} placeholder="Optional" /></label>
+          <input className="trade-input" inputMode="decimal" value={typedTakeProfit} onChange={(e) => setTakeProfit(e.target.value)} placeholder="Optional" /></label>
       </div>}
       <p className="text-sm">{held !== 0 ? `You hold ${held > 0 ? `${held} long` : `${-held} short`}. ` : ""}
         {effect ? `${side === "buy" ? "Buying" : "Selling"} ${n} ${effect} the position` : "Enter a whole number of shares"}
@@ -210,7 +227,8 @@ export function TradeSharesDialog({ initial, initialSide = "buy", initialShares 
       {refused && <p role="status" className="text-sm text-warn">{refused}</p>}
       <WriteAccess trading={trading} />
       <TradingError error={write.error} />
-      <button type="button" className="trade-button" disabled={!valid || !!refused || write.pending || write.blocked} onClick={submit}>
+      {write.lost && <LostAnswer what="this trade" />}
+      <button type="button" className="trade-button" disabled={!valid || !!refused || write.lost || write.pending || write.blocked} onClick={submit}>
         {write.pending ? (working ? "Placing…" : "Trading…") : `${side === "buy" ? "Buy" : "Sell"} ${valid ? n : ""} ${symbol}${working ? ` · ${kindLabel[kind].toLowerCase()}` : ""}`}</button>
       <WorkingShareOrders orders={portfolio?.stock_orders ?? []} trading={trading} />
     </>}
@@ -238,7 +256,7 @@ export function WorkingShareOrders({ orders, trading }: { orders: StockOrder[]; 
 /** Close some or all shares at the underlying's price. */
 export function CloseSharesDialog({ stock, trading, onClose }: { stock: StockHolding; trading: TradingStatus; onClose: () => void }) {
   const api = useActionApi()
-  const write = useWrite(trading)
+  const write = useImmediate(trading)
   const held = Math.abs(stock.shares)
   const [shares, setShares] = useState(String(held))
   const n = Number(shares)
@@ -251,8 +269,9 @@ export function CloseSharesDialog({ stock, trading, onClose }: { stock: StockHol
       Shares trade in the regular session.</p>
     <WriteAccess trading={trading} />
     <TradingError error={write.error} />
-    <button type="button" className="trade-button" disabled={!valid || write.pending || write.blocked}
-      onClick={() => void write.run(() => api.closeStock(stock.symbol, n === held ? null : n, trading.write), onClose)}>
+    {write.lost && <LostAnswer what="this close" />}
+    <button type="button" className="trade-button" disabled={!valid || write.lost || write.pending || write.blocked}
+      onClick={() => void write.once(() => api.closeStock(stock.symbol, n === held ? null : n, trading.write), onClose)}>
       {write.pending ? "Closing…" : `${verb} ${valid ? n : ""} shares`}</button>
   </Dialog>
 }
@@ -309,7 +328,7 @@ export function ExerciseInstructionDialog({ position, trading, onClose }: { posi
 /** Exercise long equity or ETF options into shares at the underlying's price. */
 export function ExerciseDialog({ position, trading, onClose }: { position: Position; trading: TradingStatus; onClose: () => void }) {
   const api = useActionApi()
-  const write = useWrite(trading)
+  const write = useImmediate(trading)
   const { underlyings } = useLive()
   const spot = underlyings.find((u) => u.symbol === position.underlying)?.spot
   const [contracts, setContracts] = useState(String(position.quantity))
@@ -329,8 +348,9 @@ export function ExerciseDialog({ position, trading, onClose }: { position: Posit
       against the {formatMoney(position.mark)} mark; selling the option keeps it.</p>}
     <WriteAccess trading={trading} />
     <TradingError error={write.error} />
-    <button type="button" className="trade-button" disabled={!valid || write.pending || write.blocked}
-      onClick={() => void write.run(() => api.exercise(position.symbol, n, trading.write), onClose)}>
+    {write.lost && <LostAnswer what="this exercise" />}
+    <button type="button" className="trade-button" disabled={!valid || write.lost || write.pending || write.blocked}
+      onClick={() => void write.once(() => api.exercise(position.symbol, n, trading.write), onClose)}>
       {write.pending ? "Exercising…" : `Exercise ${valid ? n : ""}`}</button>
   </Dialog>
 }

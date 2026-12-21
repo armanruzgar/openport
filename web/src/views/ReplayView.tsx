@@ -14,14 +14,14 @@ import { useLive } from "../api/live"
 import type { ReplayRecording, ReplaySession, ReplayState } from "../api/types"
 import { TradingError, WriteAccess } from "../components/TradingControls"
 import { Badge, Empty, PageHeader, Panel, Segmented } from "../components/ui"
-import { joinList } from "../lib/format"
+import { joinList, timeOf } from "../lib/format"
 import { useWriteToken } from "../lib/write-token"
 
 export const replaySpeeds = [1, 2, 5, 10, 30, 60, 120, 300, 0] as const
 export const speedLabel = (speed: number) => (speed === 0 ? "Max" : `${speed}×`)
 const clockFormat = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
 /** The replay's clock in New York time, "Tue, Sep 22, 15:04:31 ET". */
-export const replayClock = (time: string | null) => (time && Number.isFinite(Date.parse(time)) ? `${clockFormat.format(Date.parse(time))} ET` : "Not started")
+export const replayClock = (time: string | null) => (Number.isFinite(timeOf(time)) ? `${clockFormat.format(timeOf(time))} ET` : "Not started")
 const dateFormat = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" })
 const sessionName = (session: ReplaySession["session"]) => (session === "regular" ? "regular" : session === "curb" ? "curb" : "overnight")
 /** A run's sessions grouped by trading date: "Wed, Sep 16 regular, curb · Thu, Sep 17 overnight, regular". */
@@ -36,7 +36,7 @@ export function sessionsLabel(sessions: ReplaySession[]) {
 }
 /** Where a run's clock is: inside one of its sessions, or the closed market before the next. */
 export function sessionAt(sessions: ReplaySession[], time: string | null) {
-  const now = time ? Date.parse(time) : NaN
+  const now = timeOf(time)
   if (!Number.isFinite(now)) return null
   const index = sessions.findIndex((s) => now <= Date.parse(s.end))
   if (index < 0) return null
@@ -45,7 +45,7 @@ export function sessionAt(sessions: ReplaySession[], time: string | null) {
 const nyParts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
 /** A time as a New York "YYYY-MM-DDTHH:MM", the value a datetime-local input holds. */
 export function newYorkInput(time: string | null) {
-  const at = time ? Date.parse(time) : NaN
+  const at = timeOf(time)
   if (!Number.isFinite(at)) return ""
   const part = Object.fromEntries(nyParts.formatToParts(at).map((p) => [p.type, p.value]))
   return `${part.year}-${part.month}-${part.day}T${part.hour}:${part.minute}${part.second === "00" ? "" : `:${part.second}`}`

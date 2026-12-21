@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { extent, labelRows, linear, niceTicks } from "../charts/scale"
 import { flashDirection } from "./flash"
-import { count, days, expiryLabel, fixed, money, price, vol } from "./format"
+import { clock, count, days, expiryLabel, fixed, money, price, strike, timeOf, vol } from "./format"
 import { formatRoute, parseRoute } from "./route"
 
 describe("route", () => {
@@ -27,6 +27,14 @@ describe("route", () => {
     expect(parseRoute("#/SPX/portfolio").view).toBe("positions")
   })
 
+  it("names only the page before any symbol is known", () => {
+    expect(formatRoute({ symbol: null, view: "chain", expiry: null })).toBe("#/chain")
+    expect(parseRoute("#/chain")).toEqual({ symbol: null, view: "chain", expiry: null })
+    // Links written before, and a lone symbol, still work.
+    expect(parseRoute("#//chain")).toEqual({ symbol: null, view: "chain", expiry: null })
+    expect(parseRoute("#/FLOW")).toEqual({ symbol: "FLOW", view: "dashboard", expiry: null })
+  })
+
   it("still decodes valid escaped route segments", () => {
     expect(parseRoute("#/brk%2Fb/smile")).toEqual({ symbol: "BRK/B", view: "smile", expiry: null })
   })
@@ -38,8 +46,18 @@ describe("format", () => {
       expect(price(value)).toBe("—")
       expect(count(value)).toBe("—")
       expect(fixed(value)).toBe("—")
+      expect(strike(value)).toBe("—")
       expect(vol(value)).toBe("—")
     }
+  })
+
+  it("takes a null, a zero and a time counted from zero as no time yet", () => {
+    for (const value of [null, undefined, "", "1970-01-01T00:00:00.000Z", "1969-12-31", "1970-01-31T21:00:00Z"]) {
+      expect(timeOf(value)).toBeNaN()
+      expect(clock(value)).toBe("—")
+      expect(clock(value, "no data yet")).toBe("no data yet")
+    }
+    expect(timeOf("2026-09-22T14:00:00Z")).toBe(Date.UTC(2026, 8, 22, 14))
   })
 
   it("signs compact money with the typographic minus, as signed money does", () => {

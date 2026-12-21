@@ -67,3 +67,25 @@ it("keeps the study period's keystrokes until they make a whole 2–200 period",
   await act(async () => period().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
   expect(period().value).toBe("14")
 })
+
+it("draws beside what another window has drawn on the symbol, and shows it as it is saved", async () => {
+  const key = "openport.drawings.SPX"
+  const line = (id: string, price: number) => ({ id, kind: "horizontal", price })
+  const saved = () => (JSON.parse(localStorage.getItem(key)!) as { price: number }[]).map((d) => d.price)
+  await render(bars)
+  // The other window's save, before this one hears of it.
+  localStorage.setItem(key, JSON.stringify([line("b1", 7010)]))
+  const level = [...host.querySelectorAll("label")].find((l) => l.textContent?.startsWith("Line price"))!.querySelector("input")!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(level, "6990")
+    level.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent === "Add drawing")!.click())
+  expect(saved()).toEqual([7010, 6990])
+  expect(host.textContent).toContain("Drawings · 2")
+  localStorage.setItem(key, JSON.stringify([line("b1", 7010), line("b2", 7020), line("b3", 7030)]))
+  await act(async () => window.dispatchEvent(new StorageEvent("storage", { key })))
+  expect(host.textContent).toContain("Level 7030.00")
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Remove line 7020"]')!.click())
+  expect(saved()).toEqual([7010, 7030])
+})

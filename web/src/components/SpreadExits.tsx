@@ -1,5 +1,6 @@
 import { useState } from "react"
 import type { Bracket, Trigger } from "../api/trading-types"
+import { plainDecimal, useDecimalText } from "../lib/decimal"
 import { roundNet } from "../lib/strategy"
 import { useStopTrail } from "./TrailFields"
 const netText = (net: number) => `$${Math.abs(net).toFixed(2)} ${net < 0 ? "credit" : "debit"}`
@@ -17,13 +18,14 @@ export function useSpreadExits(entry: number | null, tick: number, enabled = fal
   // 100% of its cost and a credit entry below, so a flip starts again from that side's default.
   const side = entry != null && entry > 0 ? "debit" : "credit"
   const [typed, setTyped] = useState<{ side: "debit" | "credit"; percent: string } | null>(null)
-  const percent = typed?.side === side ? typed.percent : side === "debit" ? "150" : "50"
+  const typedPercent = typed?.side === side ? typed.percent : side === "debit" ? "150" : "50"
+  const percent = plainDecimal(typedPercent)
   const [source, setSource] = useState<"combo" | "underlying">("combo")
   const [direction, setDirection] = useState<Trigger["direction"]>("at_or_above")
-  const [level, setLevel] = useState("")
+  const [typedLevel, setLevel, level] = useDecimalText()
   // A stop-limit closes at this signed net or better once its stop is reached.
   const [limitOn, setLimitOn] = useState(false)
-  const [limit, setLimit] = useState("")
+  const [typedLimit, setLimit, limit] = useDecimalText()
   const stopTrail = useStopTrail(source)
   const targetValid = entry != null && Number.isFinite(entry) && /^\d+(\.\d+)?$/.test(percent) && Number(percent) > 0
   const limitValid = !limitOn || (/^-?\d+(\.\d+)?$/.test(limit) && Number.isFinite(Number(limit)))
@@ -39,7 +41,7 @@ export function useSpreadExits(entry: number | null, tick: number, enabled = fal
     {protect && <>
       <label className="flex items-center gap-2"><input type="checkbox" checked={targetOn} onChange={(e) => setTargetOn(e.target.checked)} />Take profit</label>
       {targetOn && <label className="trade-label">{side === "debit" ? "Receive (% of entry debit)" : "Buy back (% of entry credit)"}
-        <input className="trade-input" inputMode="decimal" value={percent} onChange={(e) => setTyped({ side, percent: e.target.value })} />
+        <input className="trade-input" inputMode="decimal" value={typedPercent} onChange={(e) => setTyped({ side, percent: e.target.value })} />
         <span className="text-muted">Closing limit: {target == null ? "—" : netText(Number(target))}</span>
       </label>}
       <label className="flex items-center gap-2"><input type="checkbox" checked={stopOn} onChange={(e) => setStopOn(e.target.checked)} />Stop loss</label>
@@ -50,9 +52,9 @@ export function useSpreadExits(entry: number | null, tick: number, enabled = fal
         <label className="trade-label">Stop direction<select className="trade-input" value={direction} onChange={(e) => setDirection(e.target.value as Trigger["direction"])}>
           <option value="at_or_above">At or above</option><option value="at_or_below">At or below</option>
         </select></label>
-        <label className="trade-label">Stop level<input className="trade-input" inputMode="decimal" value={level} onChange={(e) => setLevel(e.target.value)} /></label>
+        <label className="trade-label">Stop level<input className="trade-input" inputMode="decimal" value={typedLevel} onChange={(e) => setLevel(e.target.value)} /></label>
         <label className="flex items-center gap-2"><input type="checkbox" checked={limitOn} onChange={(e) => { setLimitOn(e.target.checked); if (e.target.checked && !limit && source === "combo") setLimit(level) }} />Stop-limit</label>
-        {limitOn && <label className="trade-label">Closing net limit (negative to receive)<input className="trade-input" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} />
+        {limitOn && <label className="trade-label">Closing net limit (negative to receive)<input className="trade-input" inputMode="decimal" value={typedLimit} onChange={(e) => setLimit(e.target.value)} />
           <span className="text-muted">Limit: {limitValid && limit ? netText(Number(limit)) : "—"}</span></label>}
         {stopTrail.fields}
         <p className="text-muted">Combo net is the displayed cost to close: positive to pay, negative to receive. A leg nobody bids for is bought back at its ask or given away at $0.00. {limitOn
@@ -63,5 +65,7 @@ export function useSpreadExits(entry: number | null, tick: number, enabled = fal
       <p className="text-muted">Exits close all legs together, {extended ? "work in every product session" : "wait outside the regular session"}, and expire at the nearest leg’s last trade or auto-close. An exit filling completely cancels the other; a stop that fills only in part re-arms for the units left.</p>
     </>}
   </div>
-  return { bracket, valid, fields, setLimitOn }
+  return { bracket, valid, fields, setLimitOn,
+    /** What the trader set, as one comparable text: a market order's target also follows its net. */
+    typed: JSON.stringify([protect, targetOn, stopOn, typed, source, direction, level, limitOn, limit, stopTrail.typed]) }
 }

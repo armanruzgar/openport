@@ -5,6 +5,7 @@ import { useState } from "react"
 import { useOpenOrders } from "../api/trading"
 import type { Bracket, NewOrder, Order, Position, Side, TradingStatus } from "../api/trading-types"
 import { describeTrigger, stopDirection } from "../lib/ticket"
+import { useDecimalText } from "../lib/decimal"
 import { formatMoney, roundToTick, validMoney } from "../lib/trading"
 import { Dialog } from "./Dialog"
 import { EditOrderDialog, useClientOrderId, useWrite } from "./OrderActions"
@@ -49,14 +50,14 @@ export function PositionExitsDialog({ position, trading, onClose }: { position: 
   const root = position.symbol.slice(0, 6).trim()
   const basis = Number(position.average_price)
   const [targetOn, setTargetOn] = useState(true)
-  const [target, setTarget] = useState(() => roundToTick(root, basis * (long ? 1.5 : 0.5)) ?? "")
+  const [typedTarget, setTarget, target] = useDecimalText(() => roundToTick(root, basis * (long ? 1.5 : 0.5)) ?? "")
   const [stopOn, setStopOn] = useState(true)
   const [source, setSource] = useState<"option" | "underlying">("option")
-  const [level, setLevel] = useState(() => roundToTick(root, basis * (long ? 0.75 : 1.25)) ?? "")
+  const [typedLevel, setLevel, level] = useDecimalText(() => roundToTick(root, basis * (long ? 0.75 : 1.25)) ?? "")
   const [limitOn, setLimitOn] = useState(false)
-  const [limit, setLimit] = useState("")
+  const [typedLimit, setLimit, limit] = useDecimalText()
   const stopTrail = useStopTrail(source)
-  if (editing) return <ActionDestination value={destination}><EditOrderDialog order={editing} trading={trading} onClose={() => setEditing(null)} onDone={() => setEditing(null)} /></ActionDestination>
+  if (editing) return <ActionDestination value={destination}><EditOrderDialog order={orders.data?.orders.find((o) => o.id === editing.id) ?? editing} trading={trading} onClose={() => setEditing(null)} onDone={() => setEditing(null)} /></ActionDestination>
   const trigger = { source, direction: stopDirection(source, opened, position.type), level, ...stopTrail.terms }
   const stopValid = positive(level) && (!limitOn || positive(limit)) && stopTrail.valid
   const valid = (targetOn || stopOn) && (!targetOn || positive(target)) && (!stopOn || stopValid)
@@ -82,16 +83,16 @@ export function PositionExitsDialog({ position, trading, onClose }: { position: 
     </> : <form className="space-y-3 text-xs" onSubmit={(e) => { e.preventDefault(); if (request) void write.run(() => api.submitOrder(clientIds.stamp(request), trading.write), onClose) }}>
       <fieldset className="space-y-3" disabled={write.pending}>
         <label className="flex items-center gap-2"><input type="checkbox" checked={targetOn} onChange={(e) => setTargetOn(e.target.checked)} />Take profit</label>
-        {targetOn && <label className="trade-label">Limit price ($)<input className="trade-input" inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value)} />
+        {targetOn && <label className="trade-label">Limit price ($)<input className="trade-input" inputMode="decimal" value={typedTarget} onChange={(e) => setTarget(e.target.value)} />
           <span className="text-muted">{positive(target) ? `Rests as a ${formatMoney(target)} GTC limit to ${exitSide}.` : "Enter a target price."}</span></label>}
         <label className="flex items-center gap-2"><input type="checkbox" checked={stopOn} onChange={(e) => setStopOn(e.target.checked)} />Stop loss</label>
         {stopOn && <>
           <label className="trade-label">Stop source<select className="trade-input" value={source} onChange={(e) => { setSource(e.target.value as "option" | "underlying"); setLevel("") }}>
             <option value="option">Option {exitSide === "sell" ? "bid" : "ask"}</option><option value="underlying">{position.underlying}</option>
           </select></label>
-          <label className="trade-label">{source === "option" ? "Stop price ($)" : `${position.underlying} level`}<input className="trade-input" inputMode="decimal" value={level} onChange={(e) => setLevel(e.target.value)} /></label>
+          <label className="trade-label">{source === "option" ? "Stop price ($)" : `${position.underlying} level`}<input className="trade-input" inputMode="decimal" value={typedLevel} onChange={(e) => setLevel(e.target.value)} /></label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={limitOn} onChange={(e) => { setLimitOn(e.target.checked); if (e.target.checked && !limit && source === "option") setLimit(level) }} />Stop-limit</label>
-          {limitOn && <label className="trade-label">Stop limit price ($)<input className="trade-input" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} /></label>}
+          {limitOn && <label className="trade-label">Stop limit price ($)<input className="trade-input" inputMode="decimal" value={typedLimit} onChange={(e) => setLimit(e.target.value)} /></label>}
           {stopTrail.fields}
           <span className="text-muted">{!positive(level) ? "Enter a stop level." : !limitOn ? `${long ? "Sells" : "Buys"} at market when ${stopText}.`
             : positive(limit) ? `When ${stopText}, rests as a ${formatMoney(limit)} limit to ${exitSide}, and keeps waiting if the market gaps through it.` : "Enter the stop-limit's price."}</span>

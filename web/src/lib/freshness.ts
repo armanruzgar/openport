@@ -1,4 +1,5 @@
 import type { MarketSession, TradingSession, Num } from "../api/types"
+import { timeOf } from "./format"
 
 const snapshotDate = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York",
@@ -11,9 +12,9 @@ const snapshotDate = new Intl.DateTimeFormat("en-US", {
   hourCycle: "h23",
 })
 
-export function timestampET(iso: string | null | undefined): string {
-  const timestamp = iso ? Date.parse(iso) : NaN
-  return Number.isFinite(timestamp) ? `${snapshotDate.format(timestamp)} ET` : "—"
+export function timestampET(iso: string | null | undefined, missing = "—"): string {
+  const timestamp = timeOf(iso)
+  return Number.isFinite(timestamp) ? `${snapshotDate.format(timestamp)} ET` : missing
 }
 
 export function marketBadge(market: MarketSession | TradingSession | null | undefined, stale: boolean) {
@@ -39,9 +40,9 @@ export function marketBadge(market: MarketSession | TradingSession | null | unde
 
 /** Age uses wall time, not the provider's delayed market clock. */
 export function snapshotFreshness(asOf: string | null | undefined, delaySeconds: Num = 0, now = Date.now()) {
-  const timestamp = asOf ? Date.parse(asOf) : NaN
+  const timestamp = timeOf(asOf)
   if (!Number.isFinite(timestamp) || !Number.isFinite(now)) {
-    return { label: "date / age unavailable", ageSeconds: null, stale: false }
+    return { label: asOf && Number.isNaN(Date.parse(asOf)) || !Number.isFinite(now) ? "date / age unavailable" : "no data yet", ageSeconds: null, stale: false }
   }
   const ageSeconds = Math.max(0, (now - timestamp) / 1000)
   const minutes = Math.floor(ageSeconds / 60)

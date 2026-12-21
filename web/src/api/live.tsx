@@ -4,11 +4,12 @@ import { announceDestination, subscribeDestinationNotices, captureDestination, d
 import { DestinationConfirmation } from "./action-client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { api, ApiError } from "./client"
+import { api, tokenRefused } from "./client"
 import { connectLive, type Connection } from "./connection"
 import { activeAccount, MAIN_ACCOUNT, useActiveAccount } from "../lib/active-account"
 import { isSandboxToken, useWriteToken, writeToken } from "../lib/write-token"
 import { dataSource, useDataSource, type DataSource } from "../lib/data-source"
+import { timeOf } from "../lib/format"
 import type { AccountBrief, ReplayState, Status, Tick, UnderlyingSnapshot, UnderlyingStatus } from "./types"
 
 export type { Connection } from "./connection"
@@ -56,10 +57,13 @@ export function liveState(status: Status | undefined, tick: Tick | null, connect
   account = MAIN_ACCOUNT, switchAccount: (id: string, reason: DestinationChangeReason) => void = () => {},
   source: DataSource = "live", replay: ReplayState | null = null, switchSource: (source: DataSource, reason: DestinationChangeReason) => void = () => {},
   stopReplay: (stop: () => Promise<unknown>) => Promise<void> = async (stop) => { await stop() }, offline: Offline | null = null,
-  access: Live["access"] = null): Live {
+  access: Live["access"] = null, held: Tick | null = null): Live {
   const connectedTick = connection === "open" ? tick : null
-  const accounts = connectedTick?.accounts ?? status?.accounts ?? []
-  const main = connectedTick?.trading === undefined ? status?.trading : connectedTick.trading
+  // Between sockets the last tick stands until REST answers with something newer, so the
+  // versions that key every query do not fall back to an older status poll's.
+  const latest = connectedTick ?? held
+  const accounts = latest?.accounts ?? status?.accounts ?? []
+  const main = latest?.trading === undefined ? status?.trading : latest.trading
   // Another account's status comes from the account list; older servers have only the main one.
   const trading = account === MAIN_ACCOUNT ? main : accounts.find((a) => a.id === account)?.trading
   const replayReason = source === "replay" && (replay?.fast_forwarding ? "REPLAY_FAST_FORWARD" : replay?.stepping ? "REPLAY_STEPPING"
@@ -81,12 +85,12 @@ export function liveState(status: Status | undefined, tick: Tick | null, connect
     connection,
     offline: connection === "open" ? null : offline,
     access,
-    market: connectedTick?.market === undefined ? status?.market : connectedTick.market,
-    circuitBreaker: connectedTick?.circuit_breaker === undefined ? status?.circuit_breaker : connectedTick.circuit_breaker,
-    underlyings: connectedTick
-      ? connectedTick.underlyings.map((u) => ({ ...status?.underlyings.find((previous) => previous.symbol === u.symbol), ...u }))
+    market: latest?.market === undefined ? status?.market : latest.market,
+    circuitBreaker: latest?.circuit_breaker === undefined ? status?.circuit_breaker : latest.circuit_breaker,
+    underlyings: latest
+      ? latest.underlyings.map((u) => ({ ...status?.underlyings.find((previous) => previous.symbol === u.symbol), ...u }))
       : status?.underlyings ?? [],
-    version: (symbol) => connectedTick?.underlyings.find((u) => u.symbol === symbol)?.version
+    version: (symbol) => latest?.underlyings.find((u) => u.symbol === symbol)?.version
       ?? status?.underlyings.find((u) => u.symbol === symbol)?.version ?? 0,
   }
 }
@@ -99,6 +103,8 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const sandbox = isSandboxToken(token) ? writeToken.sandboxAccount() : ""
   const [tick, setTick] = useState<Tick | null>(null)
   const [replayTick, setReplayTick] = useState<Tick | null>(null)
+  // The last tick of each source and when it came, for `held` below.
+  const last = useRef<Partial<Record<DataSource, { tick: Tick; at: number }>>>({})
   const [reconnecting, setReconnecting] = useState(false)
   const [returnReplay, setReturnReplay] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -128,14 +134,18 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     // The socket is refused too until the token changes; this runs again when it does.
     // Nothing on screen is live meanwhile, so the last tick is dropped with the socket.
+    last.current = {}
     if (refused) { setTick(null); setReplayTick(null); setConnection("closed"); return }
     const scheme = window.location.protocol === "https:" ? "wss" : "ws"
     setTick(null)
     setReplayTick(null)
     // A reconnect keeps the account scope: the destination is unchanged, so an order sent
     // before a blip still shows its result. Opening the socket refetches every query instead.
-    return connectLive(`${scheme}://${window.location.host}/ws`, queryClient, setTick, setConnection, (next) => {
-      if (next) { replaySeen.current = Date.now(); setReconnecting(false); rememberReplay(next.replay?.id) }
+    return connectLive(`${scheme}://${window.location.host}/ws`, queryClient, (next) => {
+      if (next) last.current.live = { tick: next, at: Date.now() }
+      setTick(next)
+    }, setConnection, (next) => {
+      if (next) { last.current.replay = { tick: next, at: Date.now() }; replaySeen.current = Date.now(); setReconnecting(false); rememberReplay(next.replay?.id) }
       setReplayTick(next)
     })
   }, [queryClient, token, refused])
@@ -188,6 +198,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       },
       reconnecting: setReconnecting, leave: reason => {
         if (stopping.current) return
+        delete last.current.replay
         setReplayTick(null)
         switchSource("live", "automatic")
         setNotice(`${reason} Orders now go to ${destinationLabel(captureDestination())}.`)
@@ -198,6 +209,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     try { await stop() } finally { stopping.current = false }
     // No tick says a run stopped: forget its last one, so no page keeps showing it as
     // running, and leave it if it was being traded.
+    delete last.current.replay
     setReplayTick(null)
     setReturnReplay(false)
     void queryClient.invalidateQueries({ queryKey: ["replay-listing"] })
@@ -211,6 +223,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const id = replayTick?.replay?.id
     if (!id || !listed || listed.replay?.id === id || Date.now() - replaySeen.current < 3_000) return
+    delete last.current.replay
     setReplayTick(null)
   }, [listed, replayTick])
   // Fall back to the main account when the active one is gone (or the server keeps only one).
@@ -259,10 +272,12 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     const sourceSubscription = dataSource.subscribe(changed)
     return () => { accountSubscription(); sourceSubscription() }
   }, [])
+  const held = last.current[source]
   const value = useMemo<Live>(
     () => liveState(status.data, source === "replay" ? replayTick : source === "live" ? tick : null, connection, accountScope,
-      source !== "live" ? MAIN_ACCOUNT : account, switchAccount, source, source.startsWith("history:") ? archived ?? null : replayTick?.replay ?? null, switchSource, stopReplay, offline, access),
-    [status.data, tick, replayTick, connection, accountScope, account, switchAccount, source, switchSource, archived, stopReplay, offline, access],
+      source !== "live" ? MAIN_ACCOUNT : account, switchAccount, source, source.startsWith("history:") ? archived ?? null : replayTick?.replay ?? null, switchSource, stopReplay, offline, access,
+      held && held.at > status.dataUpdatedAt ? held.tick : null),
+    [status.data, status.dataUpdatedAt, held, tick, replayTick, connection, accountScope, account, switchAccount, source, switchSource, archived, stopReplay, offline, access],
   )
   return <LiveContext value={value}>
     {access ? <TokenRefused access={access} /> : value.offline && <ConnectionLost offline={value.offline} />}
@@ -276,10 +291,6 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   </LiveContext>
 }
 
-/** openportd refused the request for want of its token (--require-token), not because it is down. */
-function tokenRefused(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 401 || error.code === "WRITE_TOKEN_REQUIRED")
-}
 /** Says, above every page, that the server is up but answers only with its token. */
 function TokenRefused({ access }: { access: NonNullable<Live["access"]> }) {
   return <div role="alert" className="border-b border-danger/40 bg-danger/10 px-4 py-2 text-xs">
@@ -311,10 +322,10 @@ export function shownReplay(live: Pick<Live, "source" | "replay">): ReplayState 
 
 /** Replay and simulated feeds use market time; live providers use the wall clock. */
 export function marketNow(live: Pick<Live, "source" | "replay" | "status" | "underlyings">): number {
-  const replay = live.source !== "live" && live.replay?.time ? Date.parse(live.replay.time) : Number.NaN
+  const replay = live.source !== "live" ? timeOf(live.replay?.time) : Number.NaN
   if (Number.isFinite(replay)) return replay
   if (live.status?.provider.simulated) {
-    const times = live.underlyings.map(underlying => Date.parse(underlying.as_of ?? "")).filter(Number.isFinite)
+    const times = live.underlyings.map(underlying => timeOf(underlying.as_of)).filter(Number.isFinite)
     if (times.length) return Math.max(...times)
   }
   return Date.now()
@@ -322,8 +333,7 @@ export function marketNow(live: Pick<Live, "source" | "replay" | "status" | "und
 
 /** Latest effective market time for a chain, including delayed feeds and paused replays. */
 export function marketTime(live: Pick<Live, "underlyings">, symbol: string, asOf?: string | null): number {
-  const time = live.underlyings.find((u) => u.symbol === symbol)?.as_of ?? asOf
-  return time ? Date.parse(time) : Number.NaN
+  return timeOf(live.underlyings.find((u) => u.symbol === symbol)?.as_of ?? asOf)
 }
 
 export function useLive(): Live {

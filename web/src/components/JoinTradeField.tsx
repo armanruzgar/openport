@@ -9,7 +9,7 @@ export function useJoinTrade(underlying: string, strategies: HeldStrategy[] = []
   const [selected, setSelected] = useState({ accountScope, underlying, id: "" })
   const group = selected.accountScope === accountScope && selected.underlying === underlying && trades.some((trade) => trade.id === selected.id)
     ? selected.id : ""
-  return { group, fields: trades.length > 0 ? <label className="trade-label col-span-2">Join trade
+  return { group, typed: selected.id, fields: trades.length > 0 ? <label className="trade-label col-span-2">Join trade
     <select className="trade-input" value={group} onChange={(e) => setSelected({ accountScope, underlying, id: e.target.value })}>
       <option value="">None</option>
       {trades.map((trade) => <option key={trade.id} value={trade.id}>

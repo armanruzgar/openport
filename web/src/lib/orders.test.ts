@@ -31,6 +31,7 @@ describe("order edits", () => {
     expect(orderChange(order, { ...draft, quantity: "2" })).toEqual({ error: "Keep more than the 2 already filled, or cancel the rest of the order" })
     expect(orderChange(order, { ...draft, quantity: "2.5" })).toEqual({ error: "Enter a whole number of contracts" })
     expect(orderChange(order, { ...draft, limit_price: "0" })).toEqual({ error: "The limit price must be positive" })
+    expect(orderChange(order, { ...draft, limit_price: ".85" })).toEqual({ change: { limit_price: "0.85" } })
     expect(orderChange(order, { ...draft, limit_price: "abc" })).toEqual({ error: "Enter a limit price" })
     expect(orderChange(stop, { ...orderDraft(stop), trigger_level: "3.8" })).toEqual({ change: { trigger_level: "3.8" } })
     expect(orderChange(stop, { ...orderDraft(stop), trigger_level: "0" })).toEqual({ error: "Enter a positive trigger level" })

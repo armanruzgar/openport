@@ -21,12 +21,13 @@ import { whatIfName } from "./WhatIfPanel"
 import { dayLockNotice, flatRuleNotice, planEntryNotice, planMarketTime } from "../lib/plan-rules"
 import { probabilityOfProfit, probabilitySource, smileDistribution, valueToday } from "../lib/probability"
 import { estimatedProfile, MAX_LEGS, MAX_RATIO, netQuote, riskProfile, roundNet, strategyLabel, strategyPayoff, type StrategyLeg, type TemplateSetup } from "../lib/strategy"
+import { decimalPattern, useDecimalText } from "../lib/decimal"
 import { comboTickCents, extendedSession, formatMoney, limitOnlyNotice, paperNotice } from "../lib/trading"
 import { useWriteToken } from "../lib/write-token"
 import { Dialog } from "./Dialog"
 import { OrderResult, useSubmittedOrder } from "./OrderTicket"
 import { useClientOrderId } from "./OrderActions"
-import { WriteAccess, writeBlocked } from "./TradingControls"
+import { unanswered, WriteAccess, writeBlocked } from "./TradingControls"
 import { useSpreadExits } from "./SpreadExits"
 import { Segmented } from "./ui"
 import { goodTillTimestamp, TimeInForceField } from "./TimeInForceField"
@@ -106,12 +107,14 @@ function StrategyBody({ legs, onLegs, expiries, underlying, spot, trading, initi
   const good_till = goodTillTimestamp(goodTill)
   const [tif, setTif] = useState<TimeInForce>("day")
   const exitable = !closing && !roll && (!extended || ["gtc", "exto", "gtc_exto", "gtd"].includes(tif))
-  const [amount, setAmount] = useState(() => quote.mid != null ? Math.abs(roundNet(quote.mid, tick)).toFixed(2) : "")
+  const [typedAmount, setAmount, amount] = useDecimalText(() => quote.mid != null ? Math.abs(roundNet(quote.mid, tick)).toFixed(2) : "")
   const [direction, setDirection] = useState<"debit" | "credit">(() => (quote.mid ?? 0) < 0 ? "credit" : "debit")
   const [pending, setPending] = useState(false)
   const [order, setOrder] = useState<Order>()
   const [error, setError] = useState<unknown>()
   const clientIds = useClientOrderId()
+  // The last request, while its answer is missing: it may be an order already.
+  const [lost, setLost] = useState<{ terms: string; request: NewOrder } | null>(null)
   const busy = useRef(false)
   const result = useSubmittedOrder(order, trading)
   // A different set of legs is a new strategy: reprice it at its mid and start a new order.
@@ -125,6 +128,7 @@ function StrategyBody({ legs, onLegs, expiries, underlying, spot, trading, initi
       setDirection(rounded < 0 ? "credit" : "debit")
     }
     clientIds.reset()
+    setLost(null)
     setOrder(undefined)
     setError(undefined)
   }
@@ -185,6 +189,11 @@ function StrategyBody({ legs, onLegs, expiries, underlying, spot, trading, initi
   const walk = useWalk(type === "limit" && ["day", "gtc"].includes(tif), limitText, true, (tick / 100).toFixed(2), quote.ask?.toFixed(2) ?? "")
   const valid = walk.valid && (type === "market" || tif !== "gtd" || good_till != null) && legs.length >= 2 && validUnits && (type === "market" || validAmount) && (!exitable || exits.valid)
 
+  // Everything the trader set, without what follows the market by itself (the walk's default
+  // cap, a market order's exits, the units still held): while it stands, submitting after a
+  // lost answer sends the same request again, which the server answers once.
+  const setTerms = JSON.stringify([signature, enteredUnits, chosenType, tif, goodTill, amount, direction, join.typed, walk.typed, exits.typed])
+  const retry = !order && lost?.terms === setTerms ? lost.request : null
   const draft: NewOrder | null = valid ? {
     client_order_id: "preview:strategy", legs: legs.map(({ symbol, side, ratio }) => ({ symbol, side, ratio })), quantity: q,
     ...(join.group ? { group: join.group } : {}),
@@ -221,19 +230,21 @@ function StrategyBody({ legs, onLegs, expiries, underlying, spot, trading, initi
   }
   function newOrder() {
     clientIds.reset()
+    setLost(null)
     setOrder(undefined)
     setError(undefined)
   }
   // A template's setup tag goes on the trade, so the Journal reports each setup.
   const orderTags = [...new Set([...(tags ?? []), ...(template && !closing && !roll ? [template.tag] : [])])].slice(0, 8)
   async function submit() {
-    if (!valid || blocked || busy.current || order) return
+    if (!(valid || retry) || blocked || busy.current || order) return
     busy.current = true
     setPending(true)
     setError(undefined)
+    let request = retry
     try {
       // Terms changed after a failure go out as a new order; the same terms retry under the same ID.
-      const request = clientIds.stamp({
+      request ??= clientIds.stamp<NewOrder>({
         client_order_id: "", legs: legs.map(({ symbol, side, ratio }) => ({ symbol, side, ratio })), quantity: q,
         ...(join.group ? { group: join.group } : {}),
         ...(type === "market" ? { type, time_in_force: "ioc" as const } : { type, time_in_force: tif, limit_price: limitText }),
@@ -245,7 +256,7 @@ function StrategyBody({ legs, onLegs, expiries, underlying, spot, trading, initi
       const response = await api.submitOrder(request, trading.write)
       if (sameSession()) setOrder(response.order)
     } catch (failure) {
-      if (sameSession()) setError(failure)
+      if (sameSession()) { setError(failure); setLost(request && unanswered(failure) ? { terms: setTerms, request } : null) }
     } finally {
       busy.current = false
       if (sameSession()) setPending(false)
@@ -259,6 +270,7 @@ function StrategyBody({ legs, onLegs, expiries, underlying, spot, trading, initi
       {(closing || roll) && result && result.status !== "rejected"
         ? <button type="button" className="trade-button" onClick={onClose}>Done</button>
         : <button type="button" className="trade-button" onClick={newOrder}>Another order</button>}
+      {error != null && retry && <p className="text-xs text-muted">Submitting again sends this same order under the same client order ID until you change it. Check Positions before starting another if the response was interrupted.</p>}
     </OrderResult>}
     <div>
       <div className="text-base font-semibold">{underlying} <span className="font-normal text-muted">{closing ? "Close" : roll ? "Roll" : label}</span></div>
@@ -326,7 +338,7 @@ function StrategyBody({ legs, onLegs, expiries, underlying, spot, trading, initi
             goodTill={goodTill} setGoodTill={setGoodTill} />
           {type === "limit" && <div className="trade-label col-span-2">
             <span className="flex flex-wrap items-end gap-2">
-              <label className="trade-label min-w-0 flex-1">Net limit ($)<input className="trade-input" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} pattern="[0-9]+([.][0-9]+)?" required /></label>
+              <label className="trade-label min-w-0 flex-1">Net limit ($)<input className="trade-input" inputMode="decimal" value={typedAmount} onChange={(e) => setAmount(e.target.value)} pattern={decimalPattern} required /></label>
               <Segmented label="Net direction" value={direction} onChange={setDirection} options={[{ value: "debit", label: "Debit" }, { value: "credit", label: "Credit" }]} />
             </span>
             <span className="flex flex-wrap items-center gap-2">
@@ -381,7 +393,7 @@ function StrategyBody({ legs, onLegs, expiries, underlying, spot, trading, initi
             : `P&L at expiry for ${validUnits ? q : "—"} unit${q === 1 ? "" : "s"}, before fees.`}{todayChart ? " Dashed: today, at each leg's implied volatility." : ""}</figcaption>
         </figure>}
         <button className="w-full rounded-md bg-accent px-3 py-2.5 text-sm font-medium text-background disabled:cursor-not-allowed disabled:opacity-50"
-          type="submit" aria-label="Submit strategy order" disabled={!valid || blocked || pending || order != null}>
+          type="submit" aria-label="Submit strategy order" disabled={!(valid || retry) || blocked || pending || order != null}>
           {pending ? "Submitting…" : cutOff ? "No connection to openportd" : `${label} · ${validUnits ? q : ""} × ${type === "market" ? "at market" : netText(net)}`}
         </button>
       </form>

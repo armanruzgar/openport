@@ -5,7 +5,7 @@ import { useLive } from "../api/live"
 import { sameAccountPlaceholder } from "../api/trading"
 import type { RiskProfile, RiskProfileQuery, SmileDynamics } from "../api/trading-types"
 import { LineChart } from "../charts/LineChart"
-import { fixed, money } from "../lib/format"
+import { fixed, money, timeOf } from "../lib/format"
 import { betaSources, curveLabel, levelText, parseBetas, profileChart } from "../lib/profile"
 import { formatMoney } from "../lib/trading"
 import { TradingError } from "./TradingControls"
@@ -34,7 +34,7 @@ export function ProfileResult({ profile }: { profile: RiskProfile }) {
           <th className="font-normal">±1σ by then</th>
         </tr></thead>
         <tbody>{profile.curves.map((curve, index) => <tr key={index} className="border-t border-border/40">
-          <td className="py-1 pr-2 text-left" title={curve.time}>{curveLabel(curve)}{curve.clamped ? " *" : ""}</td>
+          <td className="py-1 pr-2 text-left" title={Number.isFinite(timeOf(curve.time)) ? curve.time : undefined}>{curveLabel(curve)}{curve.clamped ? " *" : ""}</td>
           <td className={`pr-2 ${(curve.pnl[middle] ?? 0) < 0 ? "text-bearish" : ""}`}>{profile.complete ? signed(curve.pnl[middle]) : "—"}</td>
           <td className="pr-2">{levelText(curve.down)}</td><td className="pr-2">{levelText(curve.up)}</td>
           <td className="pr-2">{levelText(curve.soft_down)}</td><td className="pr-2">{levelText(curve.soft_up)}</td>

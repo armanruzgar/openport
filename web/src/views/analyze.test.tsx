@@ -153,6 +153,29 @@ describe("Analyze tab", { timeout: renderTimeout }, () => {
     await waitForRender(() => expect(lastProfile()?.legs).toEqual({ "SPXW  261016C07000000": 1 }))
     expect(host.textContent).not.toContain("is no longer listed")
   })
+  it("shows candidates another window saves, and keeps the ticket sent from one when the next chain cannot be read", async () => {
+    const draw = () => act(async () => root.render(<QueryClientProvider client={client}><AnalyzeView symbol="SPX" /></QueryClientProvider>))
+    await draw()
+    await waitForRender(() => expect(host.textContent).toContain("Candidates · 0"))
+    const candidate = { id: "b1", name: "From the other window", units: 1, shares: 0, visible: true, legs: [
+      { symbol: "SPXW  261016C07000000", underlying: "SPX", side: "buy", ratio: 1, type: "call", strike: 7000, expiry: expiry.id, quote: null },
+      { symbol: "SPXW  261016C07100000", underlying: "SPX", side: "sell", ratio: 1, type: "call", strike: 7100, expiry: expiry.id, quote: null }] }
+    localStorage.setItem("openport.analyze.SPX", JSON.stringify({ candidates: [candidate], selected: "b1" }))
+    await act(async () => window.dispatchEvent(new StorageEvent("storage", { key: "openport.analyze.SPX" })))
+    expect(button("Remove From the other window")).toBeTruthy()
+    await waitForRender(() => expect(button("Send to ticket").disabled).toBe(false))
+    await act(async () => button("Send to ticket").click())
+    await waitForRender(() => expect(host.textContent).toContain("Strategy order"))
+    await act(async () => button("Quantity 5").click())
+    vi.mocked(api.chain).mockRejectedValue(new TypeError("Failed to fetch"))
+    const asked = vi.mocked(api.chain).mock.calls.length
+    vi.mocked(useLive).mockReturnValue(liveState({ ...status, underlyings: status.underlyings.map((u) => ({ ...u, version: u.version + 1 })) }, null, "open"))
+    await draw()
+    await waitForRender(() => expect(vi.mocked(api.chain).mock.calls.length).toBeGreaterThan(asked))
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)) })
+    expect(host.textContent).toContain("Strategy order")
+    expect([...host.querySelectorAll<HTMLInputElement>('input[type="number"]')].map((input) => input.value)).toContain("5")
+  })
   it("searches the optimizer and analyzes a result", async () => {
     const optimizer = vi.spyOn(api, "optimizer").mockResolvedValue(search)
     await act(async () => root.render(<QueryClientProvider client={client}><AnalyzeView symbol="SPX" /></QueryClientProvider>))

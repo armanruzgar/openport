@@ -8,7 +8,7 @@ import { ScenarioGrid } from "../components/ScenarioGrid"
 import { StressResultPanel } from "../components/StressPanel"
 import { Badge, Empty, PageHeader, Panel, Segmented, Stat } from "../components/ui"
 import { errorText } from "../lib/errors"
-import { count, fixed, money, price } from "../lib/format"
+import { count, fixed, money, price, strike } from "../lib/format"
 import { useWriteToken } from "../lib/write-token"
 
 const statusText: Record<AnalysisHolding["status"], string> = {
@@ -150,7 +150,7 @@ function Portfolio({ id, onDeleted }: { id: string; onDeleted: () => void }) {
             </tr></thead>
             <tbody>{data.holdings.map((h) => (
               <tr key={h.symbol} className="border-t border-border/50">
-                <td className="py-1 whitespace-nowrap">{h.type === "shares" ? `${h.symbol} shares` : `${h.underlying} ${h.expiry} ${fixed(h.strike, 0)}${h.type === "call" ? "C" : "P"}`}
+                <td className="py-1 whitespace-nowrap">{h.type === "shares" ? `${h.symbol} shares` : `${h.underlying} ${h.expiry} ${strike(h.strike)}${h.type === "call" ? "C" : "P"}`}
                   {h.status !== "priced" && <span className="ml-2 text-warn">{statusText[h.status]}</span>}</td>
                 <td className="py-1 text-right">{count(h.quantity)}</td>
                 <td className="py-1 text-right">{price(h.cost)}</td>

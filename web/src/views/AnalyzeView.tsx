@@ -1,6 +1,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { api } from "../api/client"
+import { useHeldQuery } from "../api/held"
 import { marketTime, useLive } from "../api/live"
 import { sameAccountPlaceholder, usePortfolio } from "../api/trading"
 import type { RiskProfile, RiskProfileQuery } from "../api/trading-types"
@@ -9,6 +10,7 @@ import { LineChart, type Marker, type Reference, type Series } from "../charts/L
 import { AnalyzeTicket, quotedLegs, useExpiryChains } from "../components/AnalyzeTicket"
 import { StrategyOptimizer } from "../components/StrategyOptimizer"
 import { TradingError } from "../components/TradingControls"
+import { NotUpdating } from "../components/NotUpdating"
 import { Empty, Panel, Segmented } from "../components/ui"
 import { addAnalyzeCandidate, candidateLegs, daysUntil, entryCost, maxAnalyzeCandidates, moveLeg, nearestRow, profileLegs,
   sliceRows, stepStrike, updateAnalyze, useAnalyze, valueAt, zeroCrossings, type AnalyzeCandidate } from "../lib/analyze"
@@ -156,11 +158,11 @@ function LegRow({ leg, chain, expiries, onChange, onRemove }: {
 export function AnalyzeView({ symbol }: { symbol: string }) {
   const live = useLive()
   const state = useAnalyze(symbol)
-  const summary = useQuery({
+  const summary = useHeldQuery({
     queryKey: ["summary", symbol, live.version(symbol)],
     queryFn: ({ signal }) => api.summary(symbol, signal),
     placeholderData: (previous) => matchingPayload(previous, symbol),
-  })
+  }, ["summary", symbol])
   const data = matchingPayload(summary.data, symbol)
   const expiries = data?.expiries ?? []
   const now = marketTime(live, symbol, data?.as_of)
@@ -275,10 +277,11 @@ export function AnalyzeView({ symbol }: { symbol: string }) {
   })()
 
   if (!live.trading) return <Empty>Analyze draws strategies through the paper account's risk profile; paper trading is unavailable on this server.</Empty>
-  if (summary.isError) return <Empty>{marketDataError(summary.error, symbol, live.underlyings.find((u) => u.symbol === symbol), live.status?.feed.state)}</Empty>
+  if (summary.error && !data) return <Empty>{marketDataError(summary.error, symbol, live.underlyings.find((u) => u.symbol === symbol), live.status?.feed.state)}</Empty>
   if (!data) return <Empty>Loading {symbol}…</Empty>
   const errors = profiles.map((p) => p.error).filter(Boolean)
   return <div className="flex flex-col gap-3">
+    <NotUpdating error={summary.error} />
     <Panel title={`Analyze ${symbol}`} actions={<>
       <label className="flex items-center gap-2 text-xs text-muted"><input type="checkbox" checked={held} disabled={!holds} onChange={(e) => setHeld(e.target.checked)} />
         Include held {symbol} positions</label>

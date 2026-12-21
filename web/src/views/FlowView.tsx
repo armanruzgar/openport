@@ -1,11 +1,12 @@
-import { useQuery } from "@tanstack/react-query"
 import { useState } from "react"
 import { api } from "../api/client"
+import { useHeldQuery } from "../api/held"
 import { useLive } from "../api/live"
 import type { FlowPrint, FlowQuery } from "../api/types"
 import { HBarChart } from "../charts/HBarChart"
+import { NotUpdating } from "../components/NotUpdating"
 import { Badge, Empty, Panel, Segmented, Stat } from "../components/ui"
-import { clock, count, expiryLabel, fixed, money, price } from "../lib/format"
+import { clock, count, expiryLabel, money, price, strike } from "../lib/format"
 import { emptyTapeText, flowTags, sideText, strikeBars } from "../lib/flow"
 import { matchingPayload } from "../lib/payload"
 import { errorText } from "../lib/errors"
@@ -33,14 +34,14 @@ export function FlowView({ symbol }: { symbol: string }) {
     ...(sides === "aggressive" ? { side: ["bid", "ask", "outside"] } : {}),
     ...(minPremium ? { min_premium: minPremium } : {}),
   }
-  const flow = useQuery({
+  const flow = useHeldQuery({
     queryKey: ["flow", symbol, query, version],
     queryFn: ({ signal }) => api.flow(symbol, query, signal),
     placeholderData: (previous) => matchingPayload(previous, symbol),
     refetchInterval: 5_000,
-  })
+  }, ["flow", symbol, query])
   const data = matchingPayload(flow.data, symbol)
-  if (flow.isError) return <Empty>{errorText(flow.error)}</Empty>
+  if (flow.error && !data) return <Empty>{errorText(flow.error)}</Empty>
   if (!data) return <Empty>Loading the tape…</Empty>
   if (data.source === "none") {
     return <Panel title="Time and sales">
@@ -52,6 +53,7 @@ export function FlowView({ symbol }: { symbol: string }) {
   const totals = data.totals
   return (
     <div className="flex flex-col gap-3">
+      <NotUpdating error={flow.error} />
       {data.source === "simulated" && <p role="note" className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">{data.message}</p>}
       {data.dropped_trades > 0 && <p role="note" className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
         The event queue dropped {count(data.dropped_trades)} option {data.dropped_trades === 1 ? "trade" : "trades"} under load, across every underlying. They are missing from this tape and its sums.</p>}
@@ -116,7 +118,7 @@ export function FlowView({ symbol }: { symbol: string }) {
                 <tbody>{data.prints.map((p) => (
                   <tr key={p.sequence} className="border-t border-border/50">
                     <td className="py-1 whitespace-nowrap">{clock(p.time)}</td>
-                    <td className="py-1 whitespace-nowrap">{expiryLabel(p.expiry)} {fixed(p.strike, p.strike % 1 ? 1 : 0)}{p.type === "call" ? "C" : "P"}</td>
+                    <td className="py-1 whitespace-nowrap">{expiryLabel(p.expiry)} {strike(p.strike)}{p.type === "call" ? "C" : "P"}</td>
                     <td className="py-1 text-right">{count(p.size)}</td>
                     <td className="py-1 text-right">{price(p.price)}</td>
                     <td className="py-1 text-right text-muted whitespace-nowrap">{p.bid != null ? `${price(p.bid)} × ${price(p.ask)}` : "—"}</td>

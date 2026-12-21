@@ -600,6 +600,21 @@ Source and account changes show a persistent banner naming where orders now go.
 It includes **OK** to dismiss and **Back to replay** when the server still reports
 a run. Sandbox expiry and a disappeared account also explain the change.
 
+### Lost connections and lost answers
+
+A live connection that sends nothing for ten seconds is closed and opened again; the
+server ticks every second, also while a replay is paused. While it is down the header
+says since when, prices stay as they were then, open tickets keep what was typed, and
+orders cannot be sent. If only one page's update fails, the page keeps the last data it
+received and says so.
+
+An order whose answer was lost keeps its client order ID: sending it again repeats the
+same request, which the server answers once, until you change a term. A walk's default
+cap follows the market, but not in such a repeat. An immediate share trade, a share close
+and an exercise carry no client order ID, so after a lost answer their button stays off;
+Positions shows whether they went through. Editing an order sends only the fields you
+changed, so a trailing stop or a walking limit keeps where it has moved to.
+
 Tickets and other write controls retain the source, account, and replay run from
 when they opened. If the destination changes before submission, no write is sent.
 A confirmation names the new destination (for example, **Send to live account

@@ -9,6 +9,7 @@ import type { Order, DayNote, Fill, RunIdentity, SettlementRecord, ShareTrade, T
 import { HBarChart } from "../charts/HBarChart"
 import { FillBook } from "../components/FillBook"
 import { TradingError, WriteAccess, writeBlocked } from "../components/TradingControls"
+import { NotUpdating } from "../components/NotUpdating"
 import { Empty, PageHeader, Panel, Segmented, Tile, toneOf, toneText } from "../components/ui"
 import { signedPercent } from "../lib/format"
 import { timestampET } from "../lib/freshness"
@@ -64,7 +65,7 @@ function Journal({ trading }: { trading: TradingStatus }) {
   const entries = useMemo<JournalTrade[]>(() => [...(count === "whole" ? wholeEntries(tradeGroups(list, fills ?? [], orders ?? [], wholes)) : list), ...shareList],
     [count, list, shareList, fills, orders, wholes])
   const stats = useMemo(() => journalStats(entries), [entries])
-  if (trades.error) return <TradingError error={trades.error} />
+  if (trades.error && !trades.data) return <TradingError error={trades.error} />
   if (!trades.data) return <Empty>{trading.enabled ? "Loading journal…" : trading.reason ?? "Paper trading is unavailable"}</Empty>
   const pf = stats.profitFactor
   return (
@@ -84,6 +85,7 @@ function Journal({ trading }: { trading: TradingStatus }) {
         <Segmented label="Count trades" value={count} onChange={setCount} options={[{ value: "round_trips", label: "Round trips" }, { value: "whole", label: "Whole trades" }]} />
         <Segmented label="Attempts" value={scope} onChange={setScope} options={[{ value: "current", label: "This attempt" }, { value: "all", label: "All attempts" }]} />
       </PageHeader>
+      <NotUpdating error={trades.error} />
       <div className="grid min-w-0 grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         <Tile label="Net P&L (closed)" value={usd(stats.net)} tone={toneOf(stats.net)} detail={`fees ${formatMoney(stats.fees.toFixed(2))}`} />
         <Tile label="Win rate" value={stats.winRate == null ? "—" : `${(stats.winRate * 100).toFixed(1)}%`} detail={`${stats.wins} of ${stats.wins + stats.losses} decided`} />

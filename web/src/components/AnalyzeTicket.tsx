@@ -1,28 +1,27 @@
 import { useQueries } from "@tanstack/react-query"
 import { useState } from "react"
 import { api } from "../api/client"
+import { useHeldChains } from "../api/held"
 import { useLive } from "../api/live"
 import type { TradingStatus } from "../api/trading-types"
 import type { Chain } from "../api/types"
-import { matchingPayload } from "../lib/payload"
 import type { StrategyLeg } from "../lib/strategy"
 import { CoveredStrategyDialog } from "./CoveredStrategyDialog"
 import { Dialog } from "./Dialog"
 import { OrderTicket } from "./OrderTicket"
 import { StrategyTicket } from "./StrategyTicket"
 
-/** Each expiry's whole chain, by expiry ID, with the latest quotes. */
+/** Each expiry's whole chain, by expiry ID, with the latest quotes received. */
 export function useExpiryChains(symbol: string, ids: readonly string[]) {
   const { version } = useLive()
   const unique = [...new Set(ids)]
   const results = useQueries({ queries: unique.map((id) => ({
     queryKey: ["chain", symbol, id, 0, version(symbol)],
     queryFn: ({ signal }: { signal: AbortSignal }) => api.chain(symbol, id, 0, signal),
-    placeholderData: (previous: Chain | undefined) => matchingPayload(previous, symbol, id),
   })) })
-  const chains = new Map<string, Chain>()
-  unique.forEach((id, i) => { const chain = matchingPayload(results[i]?.data, symbol, id); if (chain) chains.set(id, chain) })
-  return { chains, loading: unique.some((id, i) => !chains.has(id) && !results[i]?.isError), failed: results.some((r) => r.isError) }
+  const chains = useHeldChains(symbol, unique, results)
+  const missing = unique.map((id, i) => chains.has(id) ? null : results[i])
+  return { chains, loading: missing.some((r) => r && !r.isError), failed: missing.some((r) => r?.isError) }
 }
 
 /** Legs with their chain's latest quote. */

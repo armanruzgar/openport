@@ -102,7 +102,7 @@ describe("web follow-up rendering", () => {
     const html = render(header)
     expect(html).not.toContain("≈")
     expect(html).toContain(">—</span>")
-    expect(html).toContain("date / age unavailable")
+    expect(html).toContain("no data yet")
   })
 
   it("shows null quotes as em dashes, received zeros as zero, selected-expiry coverage and style", () => {

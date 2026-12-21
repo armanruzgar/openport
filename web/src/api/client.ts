@@ -32,6 +32,11 @@ export class ApiError extends Error {
   }
 }
 
+/** openportd refused the request for want of its token (--require-token), not because it is down. */
+export function tokenRefused(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.code === "WRITE_TOKEN_REQUIRED")
+}
+
 export function mapApiError(status: number, body: unknown, fallback: string): ApiError {
   const error = body && typeof body === "object" && "error" in body ? body.error : null
   if (typeof error === "string") return new ApiError(status, error)

@@ -3,7 +3,7 @@ import { isSandboxToken, useWriteToken } from "../lib/write-token"
 import { useState } from "react"
 import { api } from "../api/client"
 import { useLive } from "../api/live"
-import { demoPrompt, idleReason, nothingTrades, useDemoPromptHidden } from "../lib/demo"
+import { demoPrompt, idleReason, idleSettled, nothingTrades, useDemoPromptHidden } from "../lib/demo"
 import { joinList } from "../lib/format"
 import type { View } from "../lib/route"
 import { useReplayControls } from "../views/ReplayView"
@@ -11,14 +11,13 @@ import { TradingError } from "./TradingControls"
 
 /**
  * The server's demo market, offered while nothing on the live feed can be traded for a
- * settled reason: every market closed or its feed stalled. A feed that is still
+ * settled reason: every market closed, or its feed stalled or never answering. A feed that is still
  * connecting (no valid quote yet) trades in a moment, and a simulated feed is the demo.
  */
 export function useDemoOffer() {
   const live = useLive()
   const sandbox = isSandboxToken(useWriteToken())
-  const settled = live.underlyings.every((u) => u.paper ? u.paper.reason === "SESSION_CLOSED" || u.paper.reason === "FEED_STALLED" : u.session?.open === false)
-  const idle = !sandbox && live.source === "live" && !live.status?.provider.simulated && settled && nothingTrades(live.underlyings)
+  const idle = !sandbox && live.source === "live" && !live.status?.provider.simulated && idleSettled(live.underlyings) && nothingTrades(live.underlyings)
   const listing = useQuery({ queryKey: ["replay-listing"], queryFn: ({ signal }) => api.replay(signal), enabled: idle, staleTime: 30_000 })
   const controls = useReplayControls()
   const demo = listing.data?.demo
@@ -40,7 +39,7 @@ export function useDemoOffer() {
   }
 }
 
-/** A line under the header while nothing trades: markets closed or the feed stalled. */
+/** A line under the header while nothing trades: markets closed, or the feed stalled or dead. */
 export function DemoPrompt({ onNavigate }: { onNavigate: (view: View) => void }) {
   const hidden = useDemoPromptHidden()
   const offer = useDemoOffer()

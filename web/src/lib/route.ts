@@ -21,10 +21,12 @@ export interface Route {
   expiry: string | null
 }
 
-/// "#/SPX/chain/2026-10-05PM" <-> { symbol, view, expiry }. Keeping state in the
-/// hash makes every screen linkable and survives a reload.
+/// "#/SPX/chain/2026-10-05PM" <-> { symbol, view, expiry }, and "#/chain" before any
+/// symbol is known. Keeping state in the hash makes every screen linkable and survives a reload.
 export function parseRoute(hash: string): Route {
-  const [symbol, view = "", expiry] = hash.replace(/^#\/?/, "").split("/")
+  const parts = hash.replace(/^#\/?/, "").split("/")
+  if (parts.length === 1 && (views as readonly string[]).includes(parts[0]!)) return { symbol: null, view: parts[0] as View, expiry: null }
+  const [symbol, view = "", expiry] = parts
   try {
     return {
       symbol: symbol ? decodeURIComponent(symbol).toUpperCase() : null,
@@ -37,8 +39,8 @@ export function parseRoute(hash: string): Route {
 }
 
 export function formatRoute(route: Route): string {
-  const parts = [route.symbol ?? "", route.view]
-  if (route.expiry) parts.push(route.expiry)
+  // An expiry is a symbol's: without one there is only the page.
+  const parts = route.symbol ? [route.symbol, route.view, ...(route.expiry ? [route.expiry] : [])] : [route.view]
   return `#/${parts.map(encodeURIComponent).join("/")}`
 }
 

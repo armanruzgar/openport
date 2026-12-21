@@ -46,6 +46,15 @@ describe("live state", () => {
     expect(liveState(undefined, null, "connecting").underlyings).toEqual([])
   })
 
+  it("holds the last tick between sockets for as long as it is newer than REST", () => {
+    const held = { ...tick, underlyings: [{ ...tick.underlyings[0]!, version: 40 }] }
+    const state = liveState(status, null, "closed", 0, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, held)
+    expect(state.version("SPX")).toBe(40)
+    expect(state.underlyings[0]!.spot).toBe(7000)
+    // Held is not live: nothing may take it for a connected tick.
+    expect(state.tick).toBeNull()
+  })
+
   it("prefers connected breaker snapshots and uses REST after a disconnect or with older ticks", () => {
     const breaker = { symbol: "SPX", day: "2026-09-22", previous_close: null, level: 1,
       halts: [], market_time: "2026-09-22T14:05:00Z", active: true, error: null }
@@ -131,6 +140,29 @@ describe("socket recovery", () => {
     first.message(tick)
     first.close()
     expect(onTick).toHaveBeenLastCalledWith(null)
+    expect(onConnection).toHaveBeenLastCalledWith("open")
+  })
+
+  it("gives up a silent socket after ten seconds, but not on the time its timers were held back", async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal("WebSocket", Socket)
+    const client = new QueryClient()
+    cleanups.push(() => client.clear())
+    const onConnection = vi.fn()
+    cleanups.push(connectLive("ws://localhost/ws", client, () => {}, onConnection))
+    Socket.instances[0]!.open()
+    for (let i = 0; i < 30; i++) { Socket.instances[0]!.message(tick); await vi.advanceTimersByTimeAsync(1_000) }
+    expect(Socket.instances).toHaveLength(1)
+    // A laptop sleeps: the clock jumps, no timer ran, and the first ticks are still to come.
+    vi.setSystemTime(Date.now() + 60_000)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(onConnection).toHaveBeenLastCalledWith("open")
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(onConnection).toHaveBeenLastCalledWith("closed")
+    expect(onConnection.mock.calls.filter(([state]) => state === "closed")).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(Socket.instances).toHaveLength(2)
+    Socket.instances[1]!.open()
     expect(onConnection).toHaveBeenLastCalledWith("open")
   })
 

@@ -133,7 +133,7 @@ export interface Status {
   version?: string
   build?: BuildInfo
   notifications?: NotificationStatus
-  series?: { enabled: boolean; directory: string | null; rows_today: number; last_write: string | null; last_error: string | null }
+  series?: { enabled: boolean; directory?: string | null; rows_today: number; last_write: string | null; last_error: string | null }
   trading?: TradingStatus | null
   /** Every paper account, the main one first; absent on older servers. */
   accounts?: AccountBrief[] | null
@@ -624,7 +624,7 @@ export interface ReplayHistory extends ReplayState {
 export interface ReplayListing {
   write?: "open" | "token" | "disabled"
   history?: ReplayHistory[]
-  directory: string
+  directory?: string
   recordings: ReplayRecording[]
   /** The default demo day, and every one; absent from older servers. */
   demo?: ReplayDemo | null

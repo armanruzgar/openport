@@ -1,4 +1,5 @@
 import type { Order } from "../api/trading-types"
+import { timeOf } from "../lib/format"
 import { orderLabel } from "../lib/journal"
 import { orderTimeline, reasonEvidence } from "../lib/orders"
 import { Dialog } from "./Dialog"
@@ -9,7 +10,7 @@ const timeFormat = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
 })
 const queueSource = { joined: "as displayed when it joined", prints: "from trade prints", volume: "from volume increases", rate: "from the five-minute turnover heuristic" } as const
-const when = (iso: string) => Number.isFinite(Date.parse(iso)) ? `${timeFormat.format(Date.parse(iso))} ET` : iso
+const when = (iso: string) => Number.isFinite(timeOf(iso)) ? `${timeFormat.format(timeOf(iso))} ET` : "no data yet"
 
 /**
  * One order's life: when it was accepted, triggered, changed (and each change

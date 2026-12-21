@@ -7,7 +7,7 @@ import { sameAccountPlaceholder } from "../api/trading"
 import type { Account, EquityRisk } from "../api/trading-types"
 import { LineChart } from "../charts/LineChart"
 import { intradayEquity, riskHistory } from "../lib/equity"
-import { money } from "../lib/format"
+import { money, timeOf } from "../lib/format"
 import { TradingError } from "./TradingControls"
 import { Panel } from "./ui"
 
@@ -23,18 +23,20 @@ export function IntradayEquity({ account }: { account: Account }) {
   const [selected, setSelected] = useState("")
   const [metric, setMetric] = useState<keyof EquityRisk>("dollar_delta")
   const [allDays, setAllDays] = useState(false)
-  const day = selected || account.evaluation.day
   const samples = history.data?.samples ?? []
-  const days = [...new Set([account.evaluation.day, ...samples.map((s) => s.day)])].sort().reverse()
-  const chart = intradayEquity(samples, day, day === account.evaluation.day ? account.evaluation.attempt : undefined)
+  // No day at all until the account has had market data.
+  const days = [...new Set([account.evaluation.day ?? "", ...samples.map((s) => s.day)])].filter((date) => Number.isFinite(timeOf(date))).sort().reverse()
+  const today = days.find((date) => date === account.evaluation.day)
+  const day = selected || today || days[0] || ""
+  const chart = intradayEquity(samples, day, day === today ? account.evaluation.attempt : undefined)
   const greeks = riskHistory(samples, metric, allDays ? undefined : day)
   const points = chart.series.flatMap(s => s.points.map(p => p.x))
   chart.markers.push(...scenarioMarkers(shownReplay(live)?.events ?? [], Math.min(...points), Math.max(...points)))
-  return <Panel title="Intraday equity" actions={<label className="text-xs text-muted">Day <select aria-label="Equity day" className="trade-input" value={day} onChange={(event) => setSelected(event.target.value)}>{days.map((date) => <option key={date}>{date}</option>)}</select></label>}>
+  return <Panel title="Intraday equity" actions={<label className="text-xs text-muted">Day <select aria-label="Equity day" className="trade-input" value={day} disabled={!days.length} onChange={(event) => setSelected(event.target.value)}>{days.length ? days.map((date) => <option key={date}>{date}</option>) : <option value="">No data yet</option>}</select></label>}>
     <TradingError error={history.error} />
     {history.data?.error && <p className="text-xs text-warn">Equity history storage: {history.data.error}{history.data.error_time ? ` · ${history.data.error_time}` : ""}{history.data.error_market_time ? ` · market ${history.data.error_market_time}` : ""}{history.data.error_recovered ? " · storage recovered" : " · storage not recovered"}</p>}
     {chart.series.length ? <LineChart {...chart} height={280} marginLeft={70} formatX={(x) => clock.format(x)} formatY={money} />
-      : <p className="py-8 text-center text-sm text-muted">{history.isLoading ? "Loading equity history…" : "No persisted equity samples for this day."}</p>}
+      : <p className="py-8 text-center text-sm text-muted">{history.isLoading ? "Loading equity history…" : !day ? "No market data yet." : "No persisted equity samples for this day."}</p>}
     <section className="mt-4 space-y-2">
       <div className="flex flex-wrap items-center gap-3"><label className="trade-label">Portfolio risk
         <select aria-label="Risk history metric" className="trade-input" value={metric} onChange={(e) => setMetric(e.target.value as keyof EquityRisk)}>

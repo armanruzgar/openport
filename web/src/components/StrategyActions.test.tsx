@@ -9,7 +9,7 @@ import type { Order } from "../api/trading-types"
 import type { Chain, ChainRow } from "../api/types"
 import { closingPlan, strategyGroups } from "../lib/positions"
 import { account, order, portfolio, quote, selection, status, trading } from "../test/trading-fixtures"
-import { RollDialog, SpreadExitsDialog, Strategies } from "./StrategyActions"
+import { CloseStrategyDialog, RollDialog, SpreadExitsDialog, Strategies } from "./StrategyActions"
 import { StrategyTicket } from "./StrategyTicket"
 import { renderTimeout, waitForRender } from "../test/render"
 
@@ -296,3 +296,77 @@ it("renders held gamma and vega in a table that scrolls within narrow layouts", 
   expect(region.textContent).toContain("67.89")
   expect(region.textContent).toContain("Open P&L before fees")
 })
+
+it("changes a trailing spread stop from where it has trailed to", async () => {
+  const legs = closingPlan(spread).legs.map(({ symbol, side, ratio }) => ({ symbol, side, ratio }))
+  const stop: Order = { ...entry, id: "6", filled_quantity: 0, remaining_quantity: 2, legs, role: "stop_loss", status: "armed", type: "market",
+    trigger: { source: "combo", direction: "at_or_above", level: "4.00", trail: { unit: "amount", value: "1.00" } } }
+  vi.mocked(api.orders).mockResolvedValue({ account_version: "17", orders: [stop] })
+  await render(<SpreadExitsDialog group={spread} trading={trading} onClose={() => {}} />)
+  await waitForRender(() => expect(host.textContent).toContain("Change"))
+  await click("Change")
+  const level = () => host.querySelector<HTMLInputElement>('input[aria-label="Trigger level"]')!.value
+  expect(level()).toBe("4.00")
+  vi.mocked(api.orders).mockResolvedValue({ account_version: "17", orders: [{ ...stop, trigger: { ...stop.trigger!, level: "3.50" } }] })
+  await act(async () => { await client.invalidateQueries({ queryKey: ["trading"] }) })
+  await waitForRender(() => expect(level()).toBe("3.50"))
+}, renderTimeout)
+
+it("sends a walked strategy again as the same order after a lost answer, however the quotes move, until the trader edits it", async () => {
+  vi.mocked(api.submitOrder).mockRejectedValue(new TypeError("Failed to fetch"))
+  // The short leg's quote moves, and with it the walk's default cap.
+  const draw = (move: number) => render(<StrategyTicket legs={spread.legs.map(({ leg }, i) => ({ ...leg, quote: { ...quote, bid: i === 0 ? 5 + move : 3, ask: i === 0 ? 5.2 + move : 3.2, mid: i === 0 ? 5.1 + move : 3.1 } }))}
+    onLegs={() => {}} expiries={[selection.expiry]} underlying="SPX" spot={7000} trading={trading} onClose={() => {}} />)
+  const send = () => act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })))
+  const sent = () => vi.mocked(api.submitOrder).mock.calls.map(([request]) => request)
+  await draw(0)
+  await act(async () => host.querySelector<HTMLInputElement>('[aria-label="Walk limit"]')!.click())
+  await send()
+  expect(sent()[0]!.walk).toBeDefined()
+  await draw(-0.1)
+  expect(host.textContent).toContain("sends this same order under the same client order ID")
+  await send()
+  // Nor does a quote through the limit, which leaves the walk nowhere to go, take the retry away.
+  await draw(1)
+  expect(host.querySelector<HTMLButtonElement>('[aria-label="Submit strategy order"]')!.disabled).toBe(false)
+  await send()
+  expect(sent()).toHaveLength(3)
+  expect(sent()[1]).toEqual(sent()[0])
+  expect(sent()[2]).toEqual(sent()[0])
+  await draw(0)
+  await click("Quantity 2")
+  await send()
+  expect(sent()[3]).toMatchObject({ quantity: 2 })
+  expect(sent()[3]!.client_order_id).not.toBe(sent()[0]!.client_order_id)
+}, renderTimeout)
+
+it("takes a strategy's net, walk and exits typed without a leading zero", async () => {
+  const legs = spread.legs.map(({ leg }, i) => ({ ...leg, quote: { ...quote, bid: i === 0 ? 5 : 3, ask: i === 0 ? 5.2 : 3.2, mid: i === 0 ? 5.1 : 3.1 } }))
+  await render(<StrategyTicket legs={legs} onLegs={() => {}} expiries={[selection.expiry]} underlying="SPX" spot={7000} trading={trading} onClose={() => {}} />)
+  await setField("Net limit", ".50")
+  await act(async () => host.querySelector<HTMLInputElement>('[aria-label="Walk limit"]')!.click())
+  await setField("Walk step", ".05"); await setField("Walk cap", "-.10")
+  await check("Spread exits")
+  await setField("Stop level", ".90")
+  const form = host.querySelector("form")!
+  expect(form.checkValidity()).toBe(true)
+  await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })))
+  expect(vi.mocked(api.submitOrder).mock.calls[0]![0]).toMatchObject({ limit_price: "-0.50", walk: { step: "0.05", limit: "-0.10" },
+    bracket: { stop_loss: { trigger: { level: "0.90" } } } })
+}, renderTimeout)
+
+it("keeps an open close order, and what was typed in it, when the next chain cannot be read", async () => {
+  const draw = () => render(<CloseStrategyDialog plan={closingPlan(spread)} underlying="SPX" trading={trading} onClose={() => {}} />)
+  const limit = () => host.querySelector<HTMLInputElement>('input[inputmode="decimal"]')
+  vi.spyOn(api, "chain").mockResolvedValue({ expiry: selection.expiry, spot: 7000, strikes: [] } as unknown as Chain)
+  await draw()
+  await waitForRender(() => expect(limit()).not.toBeNull())
+  await setField("Net limit", "9.90")
+  vi.mocked(api.chain).mockRejectedValue(new TypeError("Failed to fetch"))
+  vi.mocked(useLive).mockReturnValue(liveState({ ...status, underlyings: status.underlyings.map((u) => ({ ...u, version: u.version + 1 })) }, null, "open"))
+  const asked = vi.mocked(api.chain).mock.calls.length
+  await draw()
+  await waitForRender(() => expect(vi.mocked(api.chain).mock.calls.length).toBeGreaterThan(asked))
+  await act(async () => { await new Promise((done) => setTimeout(done, 20)) })
+  expect(limit()?.value).toBe("9.90")
+}, renderTimeout)

@@ -1,5 +1,6 @@
 import type { Decision, Fill, Money, Order, OrderChange, OrderChangeRecord, Position } from "../api/trading-types"
 import { formatDuration } from "./journal"
+import { plainDecimal } from "./decimal"
 import { compareMoney, formatMoney } from "./trading"
 
 export const isOpen = (order: Order) => order.status === "working" || order.status === "partially_filled" || order.status === "armed"
@@ -43,13 +44,13 @@ export function orderChange(order: Order, draft: OrderDraft): { change: OrderCha
     if (quantity !== order.quantity) change.quantity = quantity
   }
   if (fields.limit) {
-    const text = draft.limit_price.trim()
+    const text = plainDecimal(draft.limit_price.trim())
     if (!decimalText.test(text)) return { error: "Enter a limit price" }
     if (!order.legs && Number(text) <= 0) return { error: "The limit price must be positive" }
     if (compareMoney(text, order.limit_price) !== 0) change.limit_price = text
   }
   if (fields.trigger) {
-    const text = draft.trigger_level.trim()
+    const text = plainDecimal(draft.trigger_level.trim())
     if (!decimalText.test(text) || (order.trigger?.source !== "combo" && Number(text) <= 0)) return { error: order.trigger?.source === "combo" ? "Enter a signed combo net level" : "Enter a positive trigger level" }
     if (compareMoney(text, order.trigger?.level) !== 0) change.trigger_level = text
   }

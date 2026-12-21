@@ -1,13 +1,15 @@
 import { shortcutAllowed } from "../lib/keyboard"
-import { useQueries, useQuery } from "@tanstack/react-query"
+import { useQueries } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
 import { api } from "../api/client"
+import { useHeldChains, useHeldQuery } from "../api/held"
 import { planEntryNotice, planMarketTime } from "../lib/plan-rules"
 import { marketTime, useLive } from "../api/live"
 import type { ChainRow, OptionQuote } from "../api/types"
 import { ExpiryPicker } from "../components/ExpiryPicker"
 import { ChainTable } from "../components/ChainTable"
 import { useChainPrefs } from "../lib/chain-prefs"
+import { NotUpdating } from "../components/NotUpdating"
 import { CoverageBadge, Empty, Panel, Segmented, Stat } from "../components/ui"
 import { expiryCoverage } from "../lib/coverage"
 import { count, days, fixed, isNum, money, pct, price, vol } from "../lib/format"
@@ -78,11 +80,11 @@ export function ChainView({ symbol, expiry, onExpiry }: { symbol: string; expiry
   const usedList = portfolio?.liquidity_used
   const used = useMemo(() => new Map((usedList ?? []).map((u) => [u.symbol, u])), [usedList])
 
-  const summary = useQuery({
+  const summary = useHeldQuery({
     queryKey: ["summary", symbol, version],
     queryFn: ({ signal }) => api.summary(symbol, signal),
     placeholderData: (previous) => matchingPayload(previous, symbol),
-  })
+  }, ["summary", symbol])
   const summaryData = matchingPayload(summary.data, symbol)
   const expiries = summaryData?.expiries ?? []
   const now = marketTime(live, symbol, summaryData?.as_of)
@@ -93,12 +95,12 @@ export function ChainView({ symbol, expiry, onExpiry }: { symbol: string; expiry
   // The saved mode can also change from another tab or a restored workspace, so clear here, not in the toggle.
   useEffect(() => { setTicket(null); setLegs([]); setTemplate(undefined); setTemplatesOpen(false); setReviewing(false) }, [mode])
 
-  const chain = useQuery({
+  const chain = useHeldQuery({
     queryKey: ["chain", symbol, selected, window, version],
     queryFn: ({ signal }) => api.chain(symbol, selected as string, window, signal),
     enabled: selected != null,
     placeholderData: (previous) => matchingPayload(previous, symbol, selected),
-  })
+  }, ["chain", symbol, selected, window])
 
   const data = matchingPayload(chain.data, symbol, selected)
   const forward = data?.expiry.forward ?? null
@@ -120,10 +122,9 @@ export function ChainView({ symbol, expiry, onExpiry }: { symbol: string; expiry
   const others = useQueries({ queries: otherExpiries.map((id) => ({
     queryKey: ["chain", symbol, id, 0, version],
     queryFn: ({ signal }: { signal: AbortSignal }) => api.chain(symbol, id, 0, signal),
-    placeholderData: (previous: Awaited<ReturnType<typeof api.chain>> | undefined) => matchingPayload(previous, symbol, id),
   })) })
-  const chains = new Map([...(data && selected ? [[selected, data] as const] : []),
-    ...otherExpiries.flatMap((id, i) => { const chain = matchingPayload(others[i]?.data, symbol, id); return chain ? [[id, chain] as const] : [] })])
+  const otherChains = useHeldChains(symbol, otherExpiries, others)
+  const chains = new Map([...(data && selected ? [[selected, data] as const] : []), ...otherChains])
   const liveLegs = legs.map((leg) => ({ ...leg, quote: chains.get(leg.expiry)?.strikes.find((row) => row.strike === leg.strike)?.[leg.type] ?? leg.quote }))
   const legExpiries = [...chains.values()].map((chain) => chain.expiry).filter((e) => legs.some((leg) => leg.expiry === e.id))
   const smiles = new Map([...chains].map(([id, chain]) => [id, chain.strikes]))
@@ -149,7 +150,7 @@ export function ChainView({ symbol, expiry, onExpiry }: { symbol: string; expiry
   }
   const underlying = live.underlyings.find((u) => u.symbol === symbol)
   const feed = live.status?.feed.state
-  if (summary.isError) return <Empty>{marketDataError(summary.error, symbol, underlying, feed)}</Empty>
+  if (summary.error && !summaryData) return <Empty>{marketDataError(summary.error, symbol, underlying, feed)}</Empty>
   if (!summaryData) return <Empty>Loading {symbol}…</Empty>
 
   const e = data?.expiry
@@ -164,6 +165,7 @@ export function ChainView({ symbol, expiry, onExpiry }: { symbol: string; expiry
   return (
     <div className="flex flex-col gap-3">
       {planNotice && <p role="status" className="text-sm text-warn">{planNotice}</p>}
+      <NotUpdating error={chain.error && data ? chain.error : summary.error} />
       <ExpiryPicker expiries={expiries} value={selected} onChange={onExpiry} />
       {countdown && <p role="status" className="text-xs tabular text-warn">{countdown}</p>}
 
@@ -218,7 +220,7 @@ export function ChainView({ symbol, expiry, onExpiry }: { symbol: string; expiry
             selected={highlighted} held={held} used={used}
             onQuote={live.trading ? (quote, row, optionType, cell) => chooseQuote(data, quote, row, optionType, cell) : undefined} />
         ) : (
-          <Empty>{chain.isError ? marketDataError(chain.error, symbol, underlying, feed) : "Loading chain…"}</Empty>
+          <Empty>{chain.error ? marketDataError(chain.error, symbol, underlying, feed) : "Loading chain…"}</Empty>
         )}
         {prefs.stacked && expiries.filter((expiry) => expiry.id !== selected).map((expiry) => {
           const source = chains.get(expiry.id)
@@ -263,7 +265,7 @@ export function ChainView({ symbol, expiry, onExpiry }: { symbol: string; expiry
       {live.trading && mode === "single" && ticket && ticket.underlying === symbol && chains.has(ticket.expiry.id) && <div className={docked ? "sticky top-16" : ""}>
         <OrderTicket
           key={`${ticket.symbol}/${ticket.cell}`}
-          selection={ticket} trading={live.trading} variant={docked ? "panel" : "dialog"}
+          selection={{ ...ticket, spot: chains.get(ticket.expiry.id)?.spot ?? null }} trading={live.trading} variant={docked ? "panel" : "dialog"}
           smile={ticket.expiry.id === selected ? data?.strikes : chains.get(ticket.expiry.id)?.strikes}
           quote={chains.get(ticket.expiry.id)?.strikes.find((row) => row.strike === ticket.strike)?.[ticket.optionType] ?? null}
           onClose={() => setTicket(null)} />

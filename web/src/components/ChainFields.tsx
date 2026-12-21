@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react"
 import type { ChainedOrder, OrderChain, Side, Trigger } from "../api/trading-types"
 import { crossDirection, describePending } from "../lib/ticket"
+import { useDecimalText } from "../lib/decimal"
 import { validMoney } from "../lib/trading"
 import { Segmented } from "./ui"
 
@@ -24,9 +25,9 @@ export function useChainedOrder({ symbol, side, quantity, underlying, spot }: {
   const [kind, setKind] = useState<ChainKind>("none")
   const [chosenSide, setSide] = useState<Side | null>(null)
   const [size, setSize] = useState("")
-  const [price, setPrice] = useState("")
+  const [typedPrice, setPrice, price] = useDecimalText()
   const [tif, setTif] = useState<"day" | "gtc">("gtc")
-  const [level, setLevel] = useState("")
+  const [typedLevel, setLevel, level] = useDecimalText()
   const [chosenDirection, setDirection] = useState<Trigger["direction"] | null>(null)
   // A target after the entry sells what it bought; an alternative entry trades the same way.
   const chainedSide = chosenSide ?? (kind === "then" ? (side === "buy" ? "sell" : "buy") : side)
@@ -55,12 +56,12 @@ export function useChainedOrder({ symbol, side, quantity, underlying, spot }: {
           <option value="buy">Buy</option><option value="sell">Sell</option>
         </select></label>
         <label className="trade-label">Chained quantity<input className="trade-input" inputMode="numeric" value={size} placeholder={String(quantity)} onChange={(e) => setSize(e.target.value)} /></label>
-        <label className="trade-label">Chained limit ($)<input className="trade-input" inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} /></label>
+        <label className="trade-label">Chained limit ($)<input className="trade-input" inputMode="decimal" value={typedPrice} onChange={(e) => setPrice(e.target.value)} /></label>
         <label className="trade-label">Chained time in force<select className="trade-input" value={tif} onChange={(e) => setTif(e.target.value as "day" | "gtc")}>
           <option value="gtc">GTC</option><option value="day">Day</option>
         </select></label>
       </div>
-      <label className="trade-label">Only when {underlying} crosses (optional)<input className="trade-input" inputMode="decimal" value={level}
+      <label className="trade-label">Only when {underlying} crosses (optional)<input className="trade-input" inputMode="decimal" value={typedLevel}
         placeholder={spot != null ? spot.toFixed(2) : undefined} onChange={(e) => setLevel(e.target.value)} /></label>
       {level !== "" && !priced && <label className="trade-label">Arms when {underlying} is<select className="trade-input" value={chosenDirection ?? ""}
         onChange={(e) => setDirection(e.target.value === "" ? null : e.target.value as Trigger["direction"])}>

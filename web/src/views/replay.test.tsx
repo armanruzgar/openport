@@ -96,6 +96,9 @@ describe("the replay page", () => {
   it("explains how to record when there is nothing to replay", () => {
     const html = render(<ReplayView />, { ...recordings, recordings: [] })
     expect(html).toContain("--record-dir /home/trader/.openport/recordings")
+    // Readers without write access are not told where the server keeps them.
+    const { directory: _, ...reader } = recordings
+    expect(render(<ReplayView />, { ...reader, recordings: [] })).toContain("the recordings directory</code> yet")
   })
 
   it("labels an active historical import with its source provider", () => {
@@ -199,6 +202,11 @@ describe("the demo market", () => {
     expect(idleReason([u("SPX", closed), u("SPY", closed)])).toBe("Options markets are closed")
     expect(idleReason([u("SPX", stalled)])).toBe("The market data feed has stalled")
     expect(idleReason([u("SPX", stalled), u("SPY", closed), u("QQQ", closed)])).toBe("Options markets are closed and the SPX feed has stalled")
+    // A feed that failed after it had delivered still trades until it counts as stalled.
+    expect(nothingTrades([{ ...u("SPX", open), state: "error" as const }])).toBe(false)
+    const dead = { ...u("SPX", closed), state: "error" as const, paper: { ...closed, reason: "INVALID_QUOTE" } }
+    expect(idleReason([dead, u("SPY", closed)])).toBe("Options markets are closed and the SPX feed is not answering")
+    expect(idleReason([{ ...dead, state: "connecting" as const }])).toBe("Nothing can be traded right now")
     // Without paper trading, sessions decide.
     const session = { ...status.underlyings[0]!, paper: null, session: { name: "closed" as const, open: false, note: "closed (weekend)" } }
     expect(nothingTrades([session])).toBe(true)

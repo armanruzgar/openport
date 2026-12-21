@@ -1,12 +1,12 @@
 import { studyPrefs } from "../lib/studies"
-import { loadDrawings, saveDrawings, type Drawing, type DrawingPoint } from "../lib/drawings"
+import { drawingsKey, loadDrawings, updateDrawings, type Drawing, type DrawingPoint } from "../lib/drawings"
 import { ChartDrawings } from "./ChartDrawings"
 import { Popout } from "./TerminalTools"
-import { useQuery } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
 import { useBriefMarket } from "../api/brief"
 import { saveBriefLevels, useBriefLevels } from "../lib/brief-preferences"
 import { api } from "../api/client"
+import { useHeldQuery } from "../api/held"
 import { useLive } from "../api/live"
 import { useOpenOrders, usePortfolio } from "../api/trading"
 import type { Expiry } from "../api/types"
@@ -60,24 +60,30 @@ export function PriceChart({ symbol, spot, expiry }: { symbol: string; spot: num
   const [drawings, setDrawings] = useState(() => loadDrawings(symbol))
   const [drawMode, setDrawMode] = useState<"horizontal" | "trend" | null>(null)
   const [anchor, setAnchor] = useState<DrawingPoint | null>(null)
-  useEffect(() => { setDrawings(loadDrawings(symbol)); setDrawMode(null); setAnchor(null) }, [symbol])
-  const changeDrawings = (next: Drawing[]) => { setDrawings(next); saveDrawings(symbol, next) }
+  useEffect(() => {
+    setDrawings(loadDrawings(symbol)); setDrawMode(null); setAnchor(null)
+    // Another window with this chart (it can be popped out) draws on the same list.
+    const reload = ({ key }: StorageEvent) => { if (key == null || key === drawingsKey(symbol)) setDrawings(loadDrawings(symbol)) }
+    window.addEventListener("storage", reload)
+    return () => window.removeEventListener("storage", reload)
+  }, [symbol])
+  const changeDrawings = (change: (saved: Drawing[]) => Drawing[]) => setDrawings(updateDrawings(symbol, drawings, change))
   const draw = (point: DrawingPoint) => {
     if (drawMode === "trend" && !anchor) { setAnchor(point); return }
     if (drawMode === "trend" && anchor?.time === point.time) return
     const drawing: Drawing = drawMode === "trend" && anchor ? { id: randomId(), kind: "trend", start: anchor, end: point }
       : { id: randomId(), kind: "horizontal", price: point.price }
-    changeDrawings([...drawings, drawing].slice(-100)); setDrawMode(null); setAnchor(null)
+    changeDrawings((saved) => [...saved, drawing]); setDrawMode(null); setAnchor(null)
   }
   const height = useMediaQuery("(min-width: 640px)") ? 300 : 220
-  const candles = useQuery({
+  const candles = useHeldQuery({
     queryKey: ["candles", symbol, prefs.interval, version],
     queryFn: ({ signal }) => api.candles(symbol, prefs.interval, candleLimit, signal),
     placeholderData: (previous) => previous?.symbol === symbol && previous.interval === prefs.interval ? previous : undefined,
     // Vendor history arrives between the feed's own updates.
     refetchInterval: 60_000,
     enabled: !prefs.hidden,
-  })
+  }, ["candles", symbol, prefs.interval])
   const showBrief = useBriefLevels()
   const brief = useBriefMarket(symbol, showBrief && !prefs.hidden, false)
   const positions = usePortfolio().data?.positions
@@ -139,7 +145,7 @@ export function PriceChart({ symbol, spot, expiry }: { symbol: string; spot: num
               studies={studies} drawings={drawings} onDrawPoint={drawMode ? draw : undefined} height={height} formatPrice={priceText} label={`${symbol} ${name}`} />
           ) : (
             <div className="flex items-center justify-center px-4 text-center text-sm text-muted" style={{ height }}>
-              {candles.isError ? errorText(candles.error)
+              {candles.error ? errorText(candles.error)
                 : candles.isPending ? "Loading bars…"
                 : "No bars yet. They build from the feed's prices as it updates, and Cboe's history fills in when it arrives."}
             </div>

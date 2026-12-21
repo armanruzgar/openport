@@ -92,6 +92,8 @@ describe("earnings", () => {
     const html = render(<EarningsPanel symbol="SPX" />, [[["earnings", "SPX"], history]])
     for (const text of ["1 of 2</span> events", "50%", "imported", "recorded", "over-priced", "waiting for the close", "-2.3%", "4.1%", "5800 straddle 237.80"]) expect(html).toContain(text)
     expect(pricedText({ ...history.moves[0]!, implied: null })).toBe("waiting for the straddle")
+    const half = { ...history, moves: [{ ...history.moves[0]!, strike: 62.5 }] }
+    expect(render(<EarningsPanel symbol="SPX" />, [[["earnings", "SPX"], half]])).toContain("62.5 straddle 237.80")
   })
 })
 

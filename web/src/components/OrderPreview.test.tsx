@@ -93,6 +93,11 @@ describe("order preview", () => {
     expect(changes.textContent).toContain("Vega+10.00")
     expect(host.textContent).toContain("the change in Greeks")
   })
+  it("gives a walk's next step in New York time", async () => {
+    const result = { ...preview, next_walk: { limit_price: "4.70", time: "2026-09-22T14:00:10.000Z" } }
+    await act(async () => root.render(<OrderPreviewPanel preview={{ data: result, error: null, loading: false }} onSize={() => {}} />))
+    expect(host.textContent).toContain("Next walk: $4.70 at 10:00:10 ET (market time)")
+  })
   it("names the soft floor when an account has only that, and shows no levels without a floor", async () => {
     const underlyings = [{ underlying: "SPX", spot: 6000, complete: true, close_sigma: 0.01, down: null, up: { points: 30, percent: 0.5, touch_probability: 0.2 } }]
     const soft = { ...preview, breach: { ...preview.breach, room: null, soft_room: "468.70", underlyings } }

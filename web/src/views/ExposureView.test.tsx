@@ -11,8 +11,8 @@ import { status } from "../test/trading-fixtures"
 import { ExposureView } from "./ExposureView"
 
 vi.mock("../api/live", async (original) => ({ ...await original<typeof import("../api/live")>(), useLive: vi.fn() }))
-vi.mock("../charts/BarChart", () => ({ BarChart: (props: unknown) => <div data-testid="bars">{JSON.stringify(props)}</div> }))
-vi.mock("../charts/Heatmap", () => ({ Heatmap: (props: unknown) => <div data-testid="heatmap">{JSON.stringify(props)}</div> }))
+vi.mock("../charts/BarChart", () => ({ BarChart: (props: { bars: { x: number }[]; formatX: (x: number) => string }) => <div data-testid="bars" data-strikes={props.bars.map((bar) => props.formatX(bar.x)).join()}>{JSON.stringify(props)}</div> }))
+vi.mock("../charts/Heatmap", () => ({ Heatmap: (props: { rows: number[]; formatRow: (r: number) => string }) => <div data-testid="heatmap" data-strikes={props.rows.map(props.formatRow).join()}>{JSON.stringify(props)}</div> }))
 
 const level = { flip: 101, positive_wall: 110, negative_wall: 90 }
 const data: ExposureMatrix = {
@@ -71,6 +71,15 @@ it("switches every metric's cells, units and levels without replacing missing fl
   }
   expect(host.textContent).toContain("dollars per vol point squared")
   expect(api.exposure).toHaveBeenCalledTimes(1)
+})
+
+it("prints fractional strikes as they are listed", async () => {
+  const walls = { flip: 61.4, positive_wall: 62.5, negative_wall: 57.5 }
+  vi.spyOn(api, "exposure").mockResolvedValue({ ...data, spot: 60, strikes: [57.5, 62.5], exposure: { ...data.exposure, levels: { ...data.exposure.levels, gex: walls } } } as ExposureMatrix)
+  await render()
+  expect(host.textContent).toContain("Positive wall62.5")
+  expect(host.textContent).toContain("Negative wall57.5")
+  for (const chart of ["bars", "heatmap"]) expect(host.querySelector<HTMLElement>(`[data-testid="${chart}"]`)!.dataset.strikes).toBe("57.5,62.5")
 })
 
 it("requests conventions and slices without showing the preceding mode during loading", async () => {

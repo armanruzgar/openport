@@ -57,3 +57,9 @@ it("takes a portfolio already gone as deleted", async () => {
   expect(listing).toHaveBeenCalled()
   expect(host.querySelector('[role="alert"]')).toBeNull()
 })
+
+it("names a holding by its strike as listed", async () => {
+  client.setQueryData(["analysis", "ira"], { ...portfolio, holdings: [{ ...portfolio.holdings[0]!, strike: 62.5 }] })
+  await act(async () => root.render(<QueryClientProvider client={client}><AnalysisView /></QueryClientProvider>))
+  expect(host.textContent).toContain("SPX 2026-11-20 62.5C")
+})

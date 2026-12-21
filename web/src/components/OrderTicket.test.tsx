@@ -1046,3 +1046,22 @@ it.each([{ margin: "portfolio" as const }, { slippage_ticks: 2 }])("leaves an or
   await click("Submit order")
   expect(api.submitOrder).toHaveBeenCalledWith(expect.objectContaining(terms), "open")
 }, renderTimeout)
+
+it("takes prices typed without a leading zero, and says why it takes none for others", async () => {
+  await render()
+  await setField("Limit price", "4.")
+  expect(button("Submit order").disabled).toBe(true)
+  expect(host.textContent).toContain("Enter a limit price in dollars, such as 4.85.")
+  await setField("Limit price", ".85")
+  expect(field("Limit price").value).toBe(".85")
+  expect(host.textContent).not.toContain("Enter a limit price in dollars")
+  await act(async () => host.querySelector<HTMLInputElement>('[aria-label="Bracket"]')!.click())
+  await setField("Stop loss price", ".40")
+  await setField("Take profit price", "1.70")
+  expect(host.querySelector("form")!.checkValidity()).toBe(true)
+  expect(button("Submit order").disabled).toBe(false)
+  await click("Submit order")
+  // The server's decimals need the digit.
+  expect(vi.mocked(api.submitOrder).mock.calls[0]![0]).toMatchObject({ limit_price: "0.85",
+    bracket: { stop_loss: { trigger: { level: "0.40" } }, take_profit: { limit_price: "1.70" } } })
+}, renderTimeout)

@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react"
 import { useLive } from "../api/live"
 import { useAccount, useRisk, useFills, useDeliveries } from "../api/trading"
 import { alertStore, describeAlert, directionFor, dividendMessage, deliveryMessage, fillMessage, newestFill, newFills, priceAlertMessage, reached, unordered, useAlertSettings, type PriceAlert } from "../lib/alerts"
-import { useActiveAccount } from "../lib/active-account"
 import { ruleAlerts, ruleAlertStore } from "../lib/rule-alerts"
 import { isNum } from "../lib/format"
 import { notificationPermission, notify, requestNotifications, toasts, useToasts } from "../lib/notify"
@@ -71,11 +70,11 @@ function ServerNotificationWatcher() {
 function RuleWatcher({ sound }: { sound: boolean }) {
   const account = useAccount().data
   const risk = useRisk().data
-  const id = useActiveAccount()
-  const { source } = useLive()
+  const { source, account: id } = useLive()
   useEffect(() => {
     if (!account || !risk || account.account_version !== risk.account_version) return
     const attempt = account.evaluation.attempt, day = account.evaluation.day
+    if (!day) return  // no market data yet, so nothing to alert on
     const alerts = ruleAlertStore.fresh(source === "live" ? id : `${source}:${id}`, attempt, day, ruleAlerts(account, risk))
     for (const alert of alerts) notify(alert.title, alert.body, sound, { kind: "rule", scope: `${source}:${id}`, id: `rule:${attempt}:${day}:${alert.id}`, quiet: source !== "live" })
   }, [account, risk, id, sound, source])

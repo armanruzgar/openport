@@ -13,7 +13,7 @@ import { TradingError, WriteAccess, writeBlocked } from "../components/TradingCo
 import { invertedTerm, marketDate, notePhase, overnightMove, lossAllowance, orderDeadlines, positionDeadlines, volChange, weekMove, type BriefMove } from "../lib/brief"
 import { saveBriefLevels, useBriefLevels } from "../lib/brief-preferences"
 import { barClock } from "../lib/candles"
-import { fixed, isNum, money, price } from "../lib/format"
+import { fixed, isNum, money, price, timeOf } from "../lib/format"
 import { contractLabel, orderLabel } from "../lib/journal"
 import { formatMoney, subtractMoney } from "../lib/trading"
 import { metricMark, volPoints } from "../lib/volatility"
@@ -22,8 +22,8 @@ import { useWriteToken } from "../lib/write-token"
 type Market = ReturnType<typeof useBriefMarket>
 const reasonText = (reason: string | null | undefined, fallback: string) => reason?.replaceAll("_", " ") || fallback
 const signed = (value: number | null | undefined) => isNum(value) ? `${value > 0 ? "+" : ""}${fixed(value, 2)}` : "—"
-const stamp = (time: string | null | undefined) => time && Number.isFinite(Date.parse(time))
-  ? `${marketDate(Date.parse(time))} ${barClock(Date.parse(time) / 1000)} ET` : "time unavailable"
+const stamp = (time: string | null | undefined) => Number.isFinite(timeOf(time))
+  ? `${marketDate(timeOf(time))} ${barClock(timeOf(time) / 1000)} ET` : "no data yet"
 function Missing({ reason }: { reason: string }) { return <span className="text-faint">— {reason}</span> }
 function Rows({ children }: { children: ReactNode }) { return <dl className="space-y-1 text-xs">{children}</dl> }
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -197,7 +197,7 @@ export function BriefView({ symbol }: { symbol: string | null }) {
   const simulated = live.status?.provider.simulated || (live.source !== "live" && live.replay?.demo)
   const phase = day ? notePhase(day, market.now, market.volatility.data) : "plan"
   return <div className="space-y-3">
-    <PageHeader title="Brief" subtitle={<>{symbol ?? "No subscribed symbol"} · {day ?? "Market date unavailable"} · market-data time {Number.isFinite(market.now) && `${barClock(market.now / 1000)} ET`}</>}>
+    <PageHeader title="Brief" subtitle={<>{symbol ?? "No subscribed symbol"} · {day ?? "Market date unavailable"} · {Number.isFinite(market.now) ? `market-data time ${barClock(market.now / 1000)} ET` : "no market data yet"}</>}>
       {simulated && <Badge tone="warn">Simulated prices</Badge>}{live.source === "replay" && <Badge>Replay</Badge>}
     </PageHeader>
     <AutoPlaybookIndicator />

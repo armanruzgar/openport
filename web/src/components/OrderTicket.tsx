@@ -28,6 +28,7 @@ import { TradingError, WriteAccess, writeBlocked } from "./TradingControls"
 import { useStopTrail } from "./TrailFields"
 import { useChainedOrder } from "./ChainFields"
 import { Segmented } from "./ui"
+import { decimalPattern, useDecimalText } from "../lib/decimal"
 import { goodTillTimestamp, TimeInForceField } from "./TimeInForceField"
 import { randomId } from "../lib/id"
 
@@ -148,8 +149,8 @@ function TicketBody({ selection, quote, trading, onClose, variant, smile, surfac
   const [goodTill, setGoodTill] = useState("")
   const good_till = goodTillTimestamp(goodTill)
   const [enteredQuantity, setQuantity] = useState(String(selection.quantity ?? 1))
-  const [limitPrice, setLimitPrice] = useState(() => limitPriceText(selection.price))
-  const [fee, setFee] = useState("")
+  const [typedLimit, setLimitPrice, limitPrice] = useDecimalText(() => limitPriceText(selection.price))
+  const [typedFee, setFee, fee] = useDecimalText()
   // Conditional entry and bracket exits.
   const spot = selection.spot != null && Number.isFinite(selection.spot) ? selection.spot : null
   const [chosenCondition, setCondition] = useState<"now" | "cross" | "watch" | "time">("now")
@@ -160,26 +161,26 @@ function TicketBody({ selection, quote, trading, onClose, variant, smile, surfac
   const type = marketAllowed ? chosenType : "limit"
   const effectiveTif = type === "market" && (condition === "now" || (!allSessions && tif !== "gtd")) ? "ioc" : tif
   // No default level: one at spot would sit on the boundary, so the trader picks it.
-  const [crossLevel, setCrossLevel] = useState("")
+  const [typedCross, setCrossLevel, crossLevel] = useDecimalText()
   // Another underlying's price or a study, or the time of day.
   const [watchKind, setWatchKind] = useState<"price" | TriggerStudy>("price")
   const [watchSymbol, setWatchSymbol] = useState("VIX")
   const [watchDirection, setWatchDirection] = useState<"at_or_above" | "at_or_below">("at_or_above")
-  const [watchLevel, setWatchLevel] = useState("")
+  const [typedWatch, setWatchLevel, watchLevel] = useDecimalText()
   const [timeAt, setTimeAt] = useState("15:30")
   const [chosenProtect, setProtect] = useState(false)
   const protect = conditional && chosenProtect
   const [stopOn, setStopOn] = useState(true)
   const [stopSource, setStopSource] = useState<"option" | "underlying">("option")
-  const [stopLevel, setStopLevel] = useState("")
+  const [typedStop, setStopLevel, stopLevel] = useDecimalText()
   // A stop-limit: once triggered, a GTC limit at this price instead of a market order.
   const [stopLimitOn, setStopLimitOn] = useState(false)
-  const [stopLimit, setStopLimit] = useState("")
+  const [typedStopLimit, setStopLimit, stopLimit] = useDecimalText()
   // What the stop reads, and whether it trails.
   const stopTrail = useStopTrail(stopSource)
   const [targetOn, setTargetOn] = useState(true)
   const [targetSource, setTargetSource] = useState<"option" | "underlying">("option")
-  const [targetLevel, setTargetLevel] = useState("")
+  const [typedTarget, setTargetLevel, targetLevel] = useDecimalText()
   const [pending, setPending] = useState(false)
   const [submitted, setSubmitted] = useState(false)
   const [order, setOrder] = useState<Order>()
@@ -411,17 +412,18 @@ function TicketBody({ selection, quote, trading, onClose, variant, smile, surfac
         <div className="col-span-2"><TimeInForceField value={effectiveTif} onChange={(next) => { setTif(next); if (next === "exto" || next === "gtc_exto") setStopLimitOn(true) }} market={type === "market"}
           conditional={condition !== "now"} goodTill={goodTill} setGoodTill={setGoodTill} /></div>
         {type === "limit" && <div className="trade-label col-span-2">
-          <label className="trade-label">Limit price ($)<input className="trade-input" inputMode="decimal" value={limitPrice} onChange={(e) => setLimitPrice(e.target.value)} onBlur={() => setLimitPrice(limitPriceText(limitPrice))} onKeyDown={(e) => { if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); setLimitPrice(stepLimitPrice(root, limitPrice, e.key === "ArrowUp" ? 1 : -1)) } }} pattern="[0-9]+([.][0-9]+)?" required /></label>
+          <label className="trade-label">Limit price ($)<input className="trade-input" inputMode="decimal" value={typedLimit} onChange={(e) => setLimitPrice(e.target.value)} onBlur={() => setLimitPrice(limitPriceText(limitPrice))} onKeyDown={(e) => { if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); setLimitPrice(stepLimitPrice(root, limitPrice, e.key === "ArrowUp" ? 1 : -1)) } }} pattern={decimalPattern} required /></label>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="trade-button" aria-label="Decrease limit price one tick" onClick={() => setLimitPrice(stepLimitPrice(root, limitPrice, -1))}>−</button>
             <button type="button" className="trade-button" aria-label="Increase limit price one tick" onClick={() => setLimitPrice(stepLimitPrice(root, limitPrice, 1))}>+</button>
             <span className="text-xs text-muted">{formatMoney(limitPriceTick(root, limitPrice))} tick · {root}</span>
           </div>
+          {!validMoney(limitPrice) && <span role="status" className="text-xs text-warn">Enter a limit price in dollars, such as 4.85.</span>}
         </div>}
         {walk.fields}
         {join.fields}
         {rules?.fees ? <div className="trade-label col-span-2">Fees<div className="text-foreground">Itemized · see preview below</div></div>
-          : serverFee == null ? <label className="trade-label col-span-2">Fee / contract ($, estimate)<input className="trade-input" inputMode="decimal" value={fee} placeholder="Not provided by server" onChange={(e) => setFee(e.target.value)} pattern="[0-9]+([.][0-9]+)?" /></label>
+          : serverFee == null ? <label className="trade-label col-span-2">Fee / contract ($, estimate)<input className="trade-input" inputMode="decimal" value={typedFee} placeholder="Not provided by server" onChange={(e) => setFee(e.target.value)} pattern={decimalPattern} /></label>
           : <div className="trade-label col-span-2">Fee / contract<div className="tabular text-foreground">{formatMoney(serverFee)}</div></div>}
         {conditional && <div className="trade-label col-span-2">Condition
           <Segmented label="Condition" value={condition} onChange={setCondition}
@@ -429,8 +431,8 @@ function TicketBody({ selection, quote, trading, onClose, variant, smile, surfac
               { value: "watch", label: "When a price or study" }, { value: "time", label: "At a time" }]} />
           {condition === "cross" && <>
             <label className="trade-label">{selection.underlying} level
-              <input className="trade-input" inputMode="decimal" value={crossLevel} placeholder={spot != null ? spot.toFixed(2) : undefined}
-                onChange={(e) => setCrossLevel(e.target.value)} pattern="[0-9]+([.][0-9]+)?" required /></label>
+              <input className="trade-input" inputMode="decimal" value={typedCross} placeholder={spot != null ? spot.toFixed(2) : undefined}
+                onChange={(e) => setCrossLevel(e.target.value)} pattern={decimalPattern} required /></label>
             <span className="text-[11px] text-muted">{trigger
               ? `Arms now and activates when ${describeTrigger(trigger, side, selection.underlying)}${spot != null ? ` (now ${spot.toFixed(2)})` : ""}; ${effectiveTif === "gtd" ? "good until the chosen timestamp" : effectiveTif === "exto" ? "good through this trading date" : "good until expiry"}.`
               : `Enter the level that activates the order${spot != null ? `; ${selection.underlying} is at ${spot.toFixed(2)}` : ""}.`}</span>
@@ -451,8 +453,8 @@ function TicketBody({ selection, quote, trading, onClose, variant, smile, surfac
             <Segmented label="Watch direction" value={watchDirection} onChange={setWatchDirection}
               options={[{ value: "at_or_above", label: "At or above" }, { value: "at_or_below", label: "At or below" }]} />
             <label className="trade-label">Level
-              <input className="trade-input" inputMode="decimal" aria-label="Watch level" value={watchLevel}
-                onChange={(e) => setWatchLevel(e.target.value)} pattern="[0-9]+([.][0-9]+)?" required /></label>
+              <input className="trade-input" inputMode="decimal" aria-label="Watch level" value={typedWatch}
+                onChange={(e) => setWatchLevel(e.target.value)} pattern={decimalPattern} required /></label>
             <span className="text-[11px] text-muted">{trigger
               ? `Arms now and activates when ${describeTrigger(trigger, side, selection.underlying)}; good until expiry. Needs that underlying on the feed.`
               : "Enter an underlying (empty for a study of this one) and a positive level."}</span>
@@ -472,10 +474,10 @@ function TicketBody({ selection, quote, trading, onClose, variant, smile, surfac
           </label>
           {protect && <>
             <ExitRow label="Stop loss" on={stopOn} setOn={setStopOn} source={stopSource} setSource={(next) => { setStopSource(next); setStopLevel(suggest("stop", next)) }}
-              level={stopLevel} setLevel={setStopLevel} underlying={selection.underlying} hint={stopHint}
-              limit={{ on: stopLimitOn, setOn: enableStopLimit, price: stopLimit, setPrice: setStopLimit }} extra={stopTrail.fields} />
+              level={typedStop} setLevel={setStopLevel} underlying={selection.underlying} hint={stopHint}
+              limit={{ on: stopLimitOn, setOn: enableStopLimit, price: typedStopLimit, setPrice: setStopLimit }} extra={stopTrail.fields} />
             <ExitRow label="Take profit" on={targetOn} setOn={setTargetOn} source={targetSource} setSource={(next) => { setTargetSource(next); setTargetLevel(suggest("target", next)) }}
-              level={targetLevel} setLevel={setTargetLevel} underlying={selection.underlying}
+              level={typedTarget} setLevel={setTargetLevel} underlying={selection.underlying}
               hint={!exitLevel(targetLevel) ? "Enter a target." : targetSource === "option" ? `Rests as a ${formatMoney(targetLevel)} limit to ${side === "buy" ? "sell" : "buy"}.`
                 : `${side === "buy" ? "Sells" : "Buys"} at market when ${describeTrigger({ source: "underlying", direction: opposite(stopDirection("underlying", side, selection.optionType)), level: targetLevel }, side, selection.underlying)}.`} />
             <p className="text-[11px] text-muted">Exits are placed as the entry fills, sized to the fill. One filling completely cancels the other; a stop that fills only in part re-arms for the rest. Both are good until expiry.</p>
@@ -540,11 +542,11 @@ function ExitRow({ label, on, setOn, source, setSource, level, setLevel, underly
     </div>
     {on && <>
       <label className="trade-label">{label} {source === "option" ? "price ($)" : `${underlying} level`}
-        <input className="trade-input" inputMode="decimal" value={level} onChange={(e) => setLevel(e.target.value)} pattern="[0-9]+([.][0-9]+)?" /></label>
+        <input className="trade-input" inputMode="decimal" value={level} onChange={(e) => setLevel(e.target.value)} pattern={decimalPattern} /></label>
       {limit && <>
         <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={limit.on} onChange={(e) => limit.setOn(e.target.checked)} className="accent-[var(--accent)]" />Stop-limit</label>
         {limit.on && <label className="trade-label">{label} limit price ($)
-          <input className="trade-input" inputMode="decimal" value={limit.price} onChange={(e) => limit.setPrice(e.target.value)} pattern="[0-9]+([.][0-9]+)?" /></label>}
+          <input className="trade-input" inputMode="decimal" value={limit.price} onChange={(e) => limit.setPrice(e.target.value)} pattern={decimalPattern} /></label>}
       </>}
       {extra}
       <span className="text-[11px] text-muted">{hint}</span>

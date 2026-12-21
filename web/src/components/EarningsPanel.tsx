@@ -4,7 +4,7 @@ import { api } from "../api/client"
 import { useLive } from "../api/live"
 import type { EarningsMove } from "../api/types"
 import { errorText } from "../lib/errors"
-import { fixed, pct } from "../lib/format"
+import { fixed, pct, strike } from "../lib/format"
 import { useWriteToken } from "../lib/write-token"
 import { Badge, Empty, Panel } from "./ui"
 
@@ -72,7 +72,7 @@ export function EarningsPanel({ symbol }: { symbol: string }) {
                   <td className="py-1 whitespace-nowrap">{m.date} {m.session === "after_close" ? "after close" : "before open"}{m.label ? ` · ${m.label}` : ""}</td>
                   <td className="py-1 text-right">{m.implied == null ? "—" : pct(m.implied, 1)}</td>
                   <td className="py-1 text-right">{signedPct(m.realized)}</td>
-                  <td className="py-1 pl-3 whitespace-nowrap text-muted">{m.straddle != null ? `${fixed(m.strike, 0)} straddle ${fixed(m.straddle, 2)} · ${m.expiry}` : "—"}</td>
+                  <td className="py-1 pl-3 whitespace-nowrap text-muted">{m.straddle != null ? `${strike(m.strike)} straddle ${fixed(m.straddle, 2)} · ${m.expiry}` : "—"}</td>
                   <td className={`py-1 pl-3 ${m.priced === "over" ? "text-bearish" : m.priced === "under" ? "text-bullish" : "text-muted"}`}>{pricedText(m)}</td>
                   <td className="py-1 pl-3">{m.source === "imported" ? <Badge tone="warn" title="Entered from a CSV, not measured here">imported</Badge> : <Badge>recorded</Badge>}</td>
                 </tr>))}</tbody>

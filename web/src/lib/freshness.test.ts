@@ -29,9 +29,10 @@ describe("snapshot freshness", () => {
   })
 
   it("handles missing, invalid and future timestamps without negative ages", () => {
-    for (const asOf of [null, undefined, "", "invalid"]) {
-      expect(snapshotFreshness(asOf, 900, now)).toEqual({ label: "date / age unavailable", ageSeconds: null, stale: false })
+    for (const asOf of [null, undefined, "", "1970-01-01T00:00:00.000Z"]) {
+      expect(snapshotFreshness(asOf, 900, now)).toEqual({ label: "no data yet", ageSeconds: null, stale: false })
     }
+    expect(snapshotFreshness("invalid", 900, now)).toEqual({ label: "date / age unavailable", ageSeconds: null, stale: false })
     expect(snapshotFreshness("2026-09-22T20:15:00Z", 900, now)).toMatchObject({ ageSeconds: 0, stale: false })
     expect(snapshotFreshness("2026-09-22T20:15:00Z", 0, NaN).ageSeconds).toBeNull()
   })
@@ -81,6 +82,7 @@ describe("market badge", () => {
   it("formats next opens and health timestamps in Eastern time across DST", () => {
     expect(timestampET("2026-01-06T14:30:00Z")).toBe("Tue, Jan 6, 2026, 09:30 ET")
     expect(timestampET("2026-09-23T13:30:00Z")).toBe("Wed, Sep 23, 2026, 09:30 ET")
-    for (const timestamp of [null, undefined, "", "invalid"]) expect(timestampET(timestamp)).toBe("—")
+    for (const timestamp of [null, undefined, "", "invalid", "1970-01-01T00:00:00.000Z"]) expect(timestampET(timestamp)).toBe("—")
+    expect(timestampET(null, "No data yet")).toBe("No data yet")
   })
 })

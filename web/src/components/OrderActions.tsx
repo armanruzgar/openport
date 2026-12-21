@@ -6,7 +6,7 @@ import { useLive } from "../api/live"
 import { useRefreshTrading, useTradingSession } from "../api/trading"
 import type { CancelAllResponse, ClosePositionsResponse, FlattenPricing, FlattenPreview, FlattenResidual, Order, Position, StockHolding, StockOrder, TradingStatus } from "../api/trading-types"
 import { contractLabel, orderLabel, osiLabel } from "../lib/journal"
-import { closingAction, editableFields, flattenPlan, isOpen, openOrdersIn, orderChange, orderDraft, outcome, underlyingsOf } from "../lib/orders"
+import { closingAction, editableFields, flattenPlan, isOpen, openOrdersIn, orderChange, orderDraft, type OrderDraft, outcome, underlyingsOf } from "../lib/orders"
 import { describeTrigger } from "../lib/ticket"
 import { extendedSession, formatMoney, paperNotice } from "../lib/trading"
 import { useWriteToken } from "../lib/write-token"
@@ -79,19 +79,22 @@ function ScopePicker({ value, options, onChange, what }: { value: string | null;
 /**
  * Change a resting order in place: its size, limit price or trigger level. The
  * server checks the new terms like a new order and fills a limit that now
- * crosses the market.
+ * crosses the market. The order goes on moving while the dialog is open (a trailing
+ * stop, a walking limit): fields the trader has not edited follow it and are not sent.
  */
 export function EditOrderDialog({ order, trading, onClose, onDone }: {
   order: Order; trading: TradingStatus; onClose: () => void; onDone: (order: Order) => void
 }) {
   const api = useActionApi()
   const write = useWrite(trading)
-  const [draft, setDraft] = useState(() => orderDraft(order))
+  const [edited, setEdited] = useState<Partial<OrderDraft>>({})
+  const edit = (change: Partial<OrderDraft>) => setEdited((current) => ({ ...current, ...change }))
+  const draft = { ...orderDraft(order), ...edited }
   const fields = editableFields(order)
   const walk = useWalk(order.type === "limit" && !order.trigger && !order.role && !order.reduce_only && order.origin !== "system" &&
     ["day", "gtc"].includes(order.time_in_force), draft.limit_price, order.side !== "sell", "0.10", draft.limit_price, order.walk)
   const base = orderChange(order, draft)
-  const walkChanged = walk.walk?.step !== order.walk?.step || walk.walk?.seconds !== order.walk?.seconds || walk.walk?.limit !== order.walk?.limit
+  const walkChanged = walk.typed !== "" && (walk.walk?.step !== order.walk?.step || walk.walk?.seconds !== order.walk?.seconds || walk.walk?.limit !== order.walk?.limit)
   const result = !walk.valid ? { error: "Check the walk settings" }
     : walkChanged && !("error" in base) ? { change: { ...("change" in base ? base.change : {}), walk: walk.walk ?? null } } : base
   const preview = useChangePreview(order.id, "change" in result ? result.change : null, trading)
@@ -115,28 +118,28 @@ export function EditOrderDialog({ order, trading, onClose, onDone }: {
           <label className="block space-y-1 text-sm">
             <span className="text-muted">Quantity{order.filled_quantity ? `, including ${order.filled_quantity} filled` : ""}</span>
             <input className="trade-input" inputMode="numeric" value={draft.quantity} aria-label="Quantity"
-              onChange={(e) => setDraft({ ...draft, quantity: e.target.value })} />
+              onChange={(e) => edit({ quantity: e.target.value })} />
           </label>
         )}
         {fields.limit && (
           <label className="block space-y-1 text-sm">
             <span className="text-muted">{priceLabel}</span>
             <input className="trade-input" inputMode="decimal" value={draft.limit_price} aria-label={priceLabel}
-              onChange={(e) => setDraft({ ...draft, limit_price: e.target.value })} />
+              onChange={(e) => edit({ limit_price: e.target.value })} />
           </label>
         )}
         {fields.trigger && order.trigger && (
           <label className="block space-y-1 text-sm">
             <span className="text-muted">Trigger level: activates when {describeTrigger({ ...order.trigger, level: draft.trigger_level || order.trigger.level }, side, order.underlying)}</span>
             <input className="trade-input" inputMode="decimal" value={draft.trigger_level} aria-label="Trigger level"
-              onChange={(e) => setDraft({ ...draft, trigger_level: e.target.value })} />
+              onChange={(e) => edit({ trigger_level: e.target.value })} />
           </label>
         )}
         {fields.tif && (
           <label className="block space-y-1 text-sm">
             <span className="text-muted">Time in force</span>
             <select className="trade-input" aria-label="Time in force" value={draft.time_in_force ?? order.time_in_force}
-              onChange={(e) => setDraft({ ...draft, time_in_force: e.target.value as "day" | "gtc" })}>
+              onChange={(e) => edit({ time_in_force: e.target.value as "day" | "gtc" })}>
               <option value="day">DAY: ends with this session</option><option value="gtc">GTC: good until expiry</option>
             </select>
           </label>
@@ -146,7 +149,7 @@ export function EditOrderDialog({ order, trading, onClose, onDone }: {
         {order.role && <p className="text-xs text-muted">A bracket exit closes at most the position it protects: make it smaller to take part off, and the other exit keeps protecting the rest.</p>}
         {"error" in result && <p className="text-xs text-warn" role="status">{result.error}</p>}
         {"change" in result && <OrderPreviewPanel sizing={!order.reduce_only && !order.role} what="change" preview={preview} disabled={!fields.quantity}
-          onSize={(size) => setDraft({ ...draft, quantity: String(order.filled_quantity + size) })} />}
+          onSize={(size) => edit({ quantity: String(order.filled_quantity + size) })} />}
         <p className="text-[11px] text-muted">
           The order keeps its number and fills. The new terms are checked like a new order, and a limit that crosses the market fills at once.
         </p>

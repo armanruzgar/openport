@@ -9,6 +9,7 @@ import { BreachPanel } from "../components/BreachPanel"
 import { ResetDialog } from "../components/ResetDialog"
 import { evaluationBadge } from "../components/Sidebar"
 import { TradingError } from "../components/TradingControls"
+import { NotUpdating } from "../components/NotUpdating"
 import { Empty, PageHeader, Panel } from "../components/ui"
 import { lockReason, offeredPlans, payoutCap, payoutRuleFacts } from "../lib/payouts"
 import { sizeScalingFact, scalingFact, clockText, cutoffText, dailyLossBasisText, dailyLossFact, dayEnd, floorMoves, objectiveFacts, timeRuleEntries } from "../lib/plan-rules"
@@ -190,11 +191,12 @@ function Rules({ trading }: { trading: TradingStatus }) {
   const risk = useRisk().data
   const [start, setStart] = useState<string | null>(null)
   const data = account.data
-  if (account.error) return <TradingError error={account.error} />
+  if (account.error && !account.data) return <TradingError error={account.error} />
   if (!data) return <Empty>Loading rules…</Empty>
   return (
     <div className="min-w-0 space-y-4">
       <PageHeader title="Rules" subtitle="What your account trades under, and the plans you can start" />
+      <NotUpdating error={account.error} />
       <Panel title={<span className="flex items-center gap-2">{data.rules.plan ?? "Paper account"} {evaluationBadge(data, data.rules.plan)}</span>}>
         {ruleText(data, trading.fee_per_contract, risk?.limits.max_daily_loss).map((rule) => <Rule key={rule.title} title={rule.title}>{rule.body}</Rule>)}
       </Panel>

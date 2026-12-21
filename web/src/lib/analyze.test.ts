@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { optimizerPath, riskProfilePath } from "../api/client"
 import type { RiskProfile } from "../api/trading-types"
 import type { Chain, ChainRow, OptionQuote, StrategyCandidate } from "../api/types"
@@ -65,6 +65,19 @@ describe("analyze candidates", () => {
     expect(saved.candidates).toHaveLength(4)
     expect(saved.candidates[0].legs[0].quote).toBeNull()
     expect(saved.selected).toBe(saved.candidates[3].id)
+  })
+  it("adds to what another window has saved since, and keeps a list it cannot save", () => {
+    const key = "openport.analyze.TABS"
+    const other: AnalyzeCandidate = { id: "b1", name: "From the other window", legs: [leg(7000, "buy")], units: 1, shares: 0, visible: true }
+    const saved = () => (JSON.parse(localStorage.getItem(key)!) as { candidates: AnalyzeCandidate[] }).candidates.map((c) => c.name)
+    updateAnalyze("TABS", () => ({ candidates: [], selected: null }))
+    localStorage.setItem(key, JSON.stringify({ candidates: [other], selected: "b1" }))
+    expect(addAnalyzeCandidate("TABS", { name: "From this window", legs: [leg(7000, "buy")], units: 1, shares: 0 })).toBe(true)
+    expect(saved()).toEqual(["From the other window", "From this window"])
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full") })
+    try { addAnalyzeCandidate("TABS", { name: "Unsaved", legs: [leg(7000, "buy")], units: 1, shares: 0 }) } finally { full.mockRestore() }
+    addAnalyzeCandidate("TABS", { name: "Last", legs: [leg(7000, "buy")], units: 1, shares: 0 })
+    expect(saved()).toEqual(["From the other window", "From this window", "Unsaved", "Last"])
   })
   it("turns an optimizer candidate into legs", () => {
     const candidate = { legs: [{ symbol: "SPXW  261016C07000000", side: "buy", ratio: 1, type: "call", strike: 7000, expiry: "2026-10-16PM",

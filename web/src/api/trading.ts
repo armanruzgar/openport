@@ -1,6 +1,7 @@
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
+import { queryOptions, useQuery, useQueryClient, type QueryKey, type UseQueryOptions } from "@tanstack/react-query"
 import { useEffect, useRef } from "react"
 import { api } from "./client"
+import { useHeldQuery } from "./held"
 import { useLive } from "./live"
 
 /** `history` is the account's history_version: it moves only when its orders, fills,
@@ -38,22 +39,24 @@ function useOptions() {
   return tradingQueries(accountScope, trading?.account_version, trading?.enabled === true || trading?.reason?.startsWith("ACCOUNT_DAMAGED:") === true,
     trading?.history_version ?? trading?.account_version)
 }
+/** The account version ends every key: what comes before it is the question. */
+const useTrading = <T, K extends QueryKey>(options: UseQueryOptions<T, Error, T, K>) => useHeldQuery(options, options.queryKey.slice(0, -1))
 export function useTradingQueries() {
   const options = useOptions()
-  return { portfolio: useQuery(options.portfolio), orders: useQuery(options.orders), fills: useQuery(options.fills), risk: useQuery(options.risk) }
+  return { portfolio: useTrading(options.portfolio), orders: useTrading(options.orders), fills: useTrading(options.fills), risk: useTrading(options.risk) }
 }
-export const useAccount = () => useQuery(useOptions().account)
-export const usePortfolio = () => useQuery(useOptions().portfolio)
-export const useAllOrders = () => useQuery(useOptions().allOrders)
-export const useOpenOrders = () => useQuery(useOptions().orders)
-export const useSettlements = () => useQuery(useOptions().settlements)
-export const useFills = () => useQuery(useOptions().fills)
-export const useRisk = () => useQuery(useOptions().risk)
-export const useTrades = (attempt: "current" | "all" = "current") => useQuery(useOptions().trades(attempt))
+export const useAccount = () => useTrading(useOptions().account)
+export const usePortfolio = () => useTrading(useOptions().portfolio)
+export const useAllOrders = () => useTrading(useOptions().allOrders)
+export const useOpenOrders = () => useTrading(useOptions().orders)
+export const useSettlements = () => useTrading(useOptions().settlements)
+export const useFills = () => useTrading(useOptions().fills)
+export const useRisk = () => useTrading(useOptions().risk)
+export const useTrades = (attempt: "current" | "all" = "current") => useTrading(useOptions().trades(attempt))
 /** The current attempt's trades, refetched only when the account's history changes. */
-export const useDeliveries = () => useQuery(useOptions().deliveries)
-export const useServerAlerts = () => useQuery(useOptions().alerts)
-export const useFillQuality = (attempt: "current" | "all" = "current") => useQuery(useOptions().fillQuality(attempt))
+export const useDeliveries = () => useTrading(useOptions().deliveries)
+export const useServerAlerts = () => useTrading(useOptions().alerts)
+export const useFillQuality = (attempt: "current" | "all" = "current") => useTrading(useOptions().fillQuality(attempt))
 /** Presets never change while the server runs. */
 export function usePlans(enabled = true) {
   return useQuery({ queryKey: ["plans"], queryFn: ({ signal }) => api.plans(signal), enabled, staleTime: Infinity })

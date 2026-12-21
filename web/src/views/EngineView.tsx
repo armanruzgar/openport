@@ -54,7 +54,7 @@ export function EngineView() {
             {(feed.message ?? "—").split("; ").map((message, index) => <span key={index} className="block">{message}</span>)}
           </span>
         </Row>
-        <Row label="Updated">{clock(status.feed.updated)}</Row>
+        <Row label="Updated">{clock(status.feed.updated, "no data yet")}</Row>
       </Panel>
 
       <Panel title="Engine" actions={engine.overloaded === true ? <span className="rounded-full border border-warn px-2 py-0.5 text-[11px] font-medium text-warn">overloaded</span> : undefined}>
