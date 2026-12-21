@@ -35,20 +35,21 @@ struct SurfaceFits {
   std::map<const MetricsSource*, nlohmann::json> scanner_rows;  ///< Metric fields only; feed state is per request.
   std::map<const MetricsSource*, std::vector<analytics::EventLabel>> events;
 };
-/// A read whose answer needs a Heston or SABR fit not yet cached: too slow for an
-/// HTTP I/O thread. `run` fits outside the cache lock, stores the fits and builds
-/// the response from the snapshot alone, so it never touches the source.
+/// A read too slow for an HTTP I/O thread: one whose answer needs a Heston or SABR
+/// fit not yet cached, or a pass-odds simulation. `run` builds the response from the
+/// immutable snapshot or view it holds alone, so it never touches the source; a fit
+/// runs outside the cache lock and stores what it fits in `cache`, null for the others.
 struct DeferredRead {
   std::shared_ptr<SurfaceFits> cache;
   std::function<ApiResponse()> run;
 };
 /// A busy fit worker asks the client to retry after this many seconds.
 inline constexpr int kFitRetrySeconds = 2;
-/// handle_api, except that a read needing a slow uncached fit fills `deferred`
-/// and returns nullopt instead of fitting on the calling thread.
+/// handle_api, except that a read needing a slow uncached fit or simulation fills
+/// `deferred` and returns nullopt instead of computing on the calling thread.
 std::optional<ApiResponse> handle_api_or_defer(const ApiRequest& request, const MetricsSource& source,
                                                DeferredRead& deferred);
-/// Runs `read` on the process's fit worker and completes from there. One deferred
+/// Runs `read` on the process's deferred worker and completes from there. One deferred
 /// fit per snapshot at a time; another, or a full queue, is 503 with Retry-After.
 void run_deferred(DeferredRead read, ApiCompletion complete);
 

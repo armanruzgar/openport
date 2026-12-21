@@ -163,6 +163,11 @@ bool BacktestHost::handle(const ApiRequest& request, const MetricsSource& source
   const bool sweep = path == "/api/backtests/sweeps" || path.starts_with("/api/backtests/sweeps/");
   const auto root = sweep ? std::string("/api/backtests/sweeps") : std::string("/api/backtests");
   const auto id = path == root ? std::string{} : path.substr(root.size() + 1);
+  // A run's state keeps its absolute directory; only a caller who may see server paths gets it.
+  const auto shown = [paths = request.access.server_paths](json state) {
+    if (!paths) state.erase("directory");
+    return state;
+  };
   if (!id.empty() && (id != "compare" || sweep) && !run_id(id)) { complete(api_error(404, "NOT_FOUND", "Unknown backtest")); return true; }
   ApiResponse response;
   try {
@@ -228,7 +233,7 @@ bool BacktestHost::handle(const ApiRequest& request, const MetricsSource& source
         else {
           const auto state = host.saved(id, true);
           if (state.value("kind", "backtest") != (sweep ? "sweep" : "backtest")) response = api_error(404, "NOT_FOUND", "Unknown backtest");
-          else response.body = state.dump();
+          else response.body = shown(state).dump();
         }
       } else {
         json runs = json::array();
@@ -238,9 +243,9 @@ bool BacktestHost::handle(const ApiRequest& request, const MetricsSource& source
         std::reverse(ids.begin(), ids.end());
         for (const auto& item : ids) {
           const auto state = host.saved(item, false);
-          if (state.value("kind", "backtest") == (sweep ? "sweep" : "backtest")) runs.push_back(state);
+          if (state.value("kind", "backtest") == (sweep ? "sweep" : "backtest")) runs.push_back(shown(state));
         }
-        if (!host.current.is_null() && host.current.value("kind", "backtest") == (sweep ? "sweep" : "backtest") && std::find(ids.begin(), ids.end(), host.current.at("id").get<std::string>()) == ids.end()) runs.insert(runs.begin(), host.current);
+        if (!host.current.is_null() && host.current.value("kind", "backtest") == (sweep ? "sweep" : "backtest") && std::find(ids.begin(), ids.end(), host.current.at("id").get<std::string>()) == ids.end()) runs.insert(runs.begin(), shown(host.current));
         if (query->contains("playbook")) {
           const auto& selector = query->at("playbook");
           if (selector.empty()) throw std::invalid_argument("playbook filter must be ID or ID@VERSION");
@@ -273,7 +278,7 @@ bool BacktestHost::handle(const ApiRequest& request, const MetricsSource& source
       else {
         host.cancel = true;
         host.current["status"] = "cancelling";
-        response.body = host.current.dump();
+        response.body = shown(host.current).dump();
       }
     } else if (request.method == "PUT" && !id.empty()) {
       const auto body = json::parse(request.body);
@@ -287,7 +292,7 @@ bool BacktestHost::handle(const ApiRequest& request, const MetricsSource& source
         if (std::filesystem::is_directory(directory)) write_backtest_report(directory / "state.json", state);
         host.current = state;
         const auto size = tree_bytes(directory);
-        response.body = host.with_storage_fields(directory, std::move(state), true, size).dump();
+        response.body = shown(host.with_storage_fields(directory, std::move(state), true, size)).dump();
       } else if (!std::filesystem::is_regular_file(host.options.directory / id / "state.json")) response = api_error(404, "NOT_FOUND", "Unknown backtest");
       else {
         auto state = host.saved(id, false);
@@ -370,13 +375,13 @@ bool BacktestHost::handle(const ApiRequest& request, const MetricsSource& source
           throw;
         }
         response.status = 202;
-        response.body = host.current.dump();
+        response.body = shown(host.current).dump();
       }
     } else response = method_refused(path, "Unsupported backtest method");
     // A newly queued job may not have created its directory yet.
     if (request.method == "GET" && !id.empty() && !host.current.is_null() && host.current.at("id") == id && host.current.value("kind", "backtest") == (sweep ? "sweep" : "backtest") && response.status == 404) {
       response.status = 200;
-      response.body = host.current.dump();
+      response.body = shown(host.current).dump();
     }
   } catch (const UnsafePath& error) { response = api_error(409, "BACKTEST_UNSAFE_PATH", error.what()); }
   catch (const trading::TradingError& error) {
@@ -385,6 +390,7 @@ bool BacktestHost::handle(const ApiRequest& request, const MetricsSource& source
   }
   catch (const std::invalid_argument& error) { response = api_error(400, "INVALID_REQUEST", error.what()); }
   catch (const json::exception& error) { response = api_error(400, "INVALID_REQUEST", error.what()); }
+  catch (const std::filesystem::filesystem_error& error) { response = api_error(500, "BACKTEST_IO", error.code().message()); }
   catch (const std::exception& error) { response = api_error(500, "BACKTEST_IO", error.what()); }
   complete(std::move(response));
   return true;

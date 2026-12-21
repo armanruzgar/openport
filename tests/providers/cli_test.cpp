@@ -56,6 +56,15 @@ std::string isolated_home() {
   return "HOME='" + home.path + "' ";
 }
 
+/// A loopback port nothing listens on now, for a daemon to take. A refusal that comes
+/// after the port check needs one: the default 8080 may be a running server's.
+unsigned short free_port() {
+  boost::asio::io_context io;
+  const boost::asio::ip::tcp::endpoint loopback(boost::asio::ip::make_address("127.0.0.1"), 0);
+  boost::asio::ip::tcp::acceptor acceptor(io, loopback);
+  return acceptor.local_endpoint().port();
+}
+
 void rejects(const std::string& application, const std::string& args, const std::string& reason,
              const std::string& environment = "", int expected = 2) {
   const auto command = environment + isolated_home() + "\"" + OPENPORT_APPS_DIR + "/" + application + "\" " +
@@ -290,9 +299,11 @@ TEST(Cli, ReplayAndRecordValidationWorksInBothApplications) {
     rejects("openportd", "--provider replay" + path + " --option " + option, reason);
     rejects("openport-probe", "replay SPX" + path + " --option " + option, reason);
   }
-  rejects("openportd", "--provider replay --symbols QQQ" + path, "file contains: SPX, SPY");
+  // These two are refused once the port was found free, so they name a free one.
+  const auto port = " --port " + std::to_string(free_port());
+  rejects("openportd", "--provider replay --symbols QQQ" + path + port, "file contains: SPX, SPY");
   rejects("openport-probe", "replay QQQ" + path, "file contains: SPX, SPY");
-  rejects("openportd", "--provider replay" + path + " --record '" + file.path.string() + "'",
+  rejects("openportd", "--provider replay" + path + port + " --record '" + file.path.string() + "'",
           "File exists");
   rejects("openport-probe", "replay SPX" + path + " --record '" + file.path.string() + "'",
           "File exists");
@@ -811,14 +822,6 @@ TEST(Cli, ClosedDateRangesExitSuccessfullyWithoutCredentialsOrDaemonStartup) {
 
 namespace {
 using namespace std::chrono_literals;
-
-/// A loopback port nothing listens on now, for a daemon to take.
-unsigned short free_port() {
-  boost::asio::io_context io;
-  const boost::asio::ip::tcp::endpoint loopback(boost::asio::ip::make_address("127.0.0.1"), 0);
-  boost::asio::ip::tcp::acceptor acceptor(io, loopback);
-  return acceptor.local_endpoint().port();
-}
 
 /// Arguments that serve a short replay, offline and without paper trading, on `port`.
 std::string replay_server(const std::filesystem::path& recording, unsigned short port) {

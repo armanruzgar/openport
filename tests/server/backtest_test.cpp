@@ -753,6 +753,11 @@ TEST(BacktestApi, ContractFixture) {
     const auto started = call(host, {"POST", "/api/backtests", body.dump()});
     ASSERT_EQ(started.status, 202) << started.body;
     id = json::parse(started.body).at("id");
+    // Where the run's files are is told only to a caller who may see server paths.
+    server::ApiRequest trusted{"GET", "/api/backtests/" + id};
+    trusted.access.server_paths = true;
+    EXPECT_FALSE(json::parse(started.body).contains("directory")) << started.body;
+    EXPECT_EQ(json::parse(call(host, trusted).body).at("directory"), std::filesystem::absolute(options.directory / id).string());
     EXPECT_EQ(call(host, {"POST", "/api/backtests", body.dump()}).status, 409);
     EXPECT_EQ(call(host, {"DELETE", "/api/backtests/" + id + "?purge=true"}).status, 409);
     EXPECT_EQ(call(host, {"GET", "/api/backtests/compare?ids=" + id + ",000099"}).status, 409);
@@ -765,6 +770,10 @@ TEST(BacktestApi, ContractFixture) {
   const auto saved = call(reopened, {"GET", "/api/backtests/" + id});
   ASSERT_EQ(saved.status, 200) << saved.body;
   EXPECT_EQ(json::parse(saved.body).at("status"), "cancelled");
+  for (const auto& target : {std::string("/api/backtests"), "/api/backtests/" + id}) {
+    const auto read = call(reopened, {"GET", target}).body;
+    EXPECT_EQ(read.find(storage.directory.string()), std::string::npos) << read;
+  }
   EXPECT_EQ(call(reopened, {"DELETE", "/api/backtests/" + id}).status, 409);
   EXPECT_EQ(json::parse(saved.body).at("keep"), true);
   EXPECT_GT(json::parse(saved.body).at("bytes").get<std::uintmax_t>(), 0U);

@@ -46,6 +46,9 @@ class Playbooks {
   using Send = std::function<TradingReply(const trading::OrderRequest&)>;
   explicit Playbooks(std::filesystem::path file = {}, Json initial = nullptr);
   [[nodiscard]] bool enabled(std::string_view account) const;
+  /// Whether a playbook `account` stages or trades automatically reads `symbol`: one of
+  /// its underlyings, or VIX for a VIX condition.
+  [[nodiscard]] bool watches(std::string_view account, const std::string& symbol) const;
   [[nodiscard]] Json catalogue() const { return catalogue_; }
   [[nodiscard]] Json publication(std::string_view account, bool replay) const;
   /// Changes whenever a publication may have changed.

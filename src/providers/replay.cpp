@@ -117,6 +117,11 @@ void ReplayProvider::abort() {
   set_paused(true);
 }
 
+void ReplayProvider::cancel() {
+  stopping_ = true;
+  wake();
+}
+
 void ReplayProvider::wait_paused() {
   std::unique_lock lock(control_mutex_);
   control_.wait(lock, [&] { return pause_settled_ || finished_.load() || stopping_.load(); });

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <fstream>
+#include <future>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/beast/core.hpp>
@@ -95,10 +96,12 @@ class Sandboxes : public testing::Test {
   }
   server::ApiResponse send(server::ApiRequest input) {
     if (auto rejected = server::check_api_write(input, policy, &input.actor, &input.access)) return *rejected;
-    std::optional<server::ApiResponse> response;
-    server::handle_api_async(input, *source, [&](auto value) { response = std::move(value); });
-    if (!response) throw std::runtime_error("Missing sandbox response");
-    return *response;
+    // Pass odds answer from the deferred worker, everything else before this returns.
+    const auto done = std::make_shared<std::promise<server::ApiResponse>>();
+    auto response = done->get_future();
+    server::handle_api_async(input, *source, [done](server::ApiResponse value) { done->set_value(std::move(value)); });
+    if (response.wait_for(60s) != std::future_status::ready) throw std::runtime_error("Missing sandbox response");
+    return response.get();
   }
   json create(std::string client = "192.0.2.1") {
     auto input = request("POST", "/api/sandboxes");

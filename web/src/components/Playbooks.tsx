@@ -4,6 +4,7 @@ import { useState } from "react"
 
 import { useHeldQuery } from "../api/held"
 import { useLive } from "../api/live"
+import { retryBusy } from "../api/query-client"
 import { useRefreshTrading } from "../api/trading"
 import { timestampET } from "../lib/freshness"
 import { formatMoney } from "../lib/trading"
@@ -74,7 +75,7 @@ export function PassOddsCard({ playbook = "" }: { playbook?: string }) {
   const live = useLive()
   const [days, setDays] = useState(20)
   const query = useQuery({ queryKey: ["pass-odds", live.accountScope, live.trading?.account_version, playbook, days],
-    queryFn: ({ signal }) => api.passOdds(days, 1000, playbook, signal), enabled: live.trading?.enabled === true, retry: false })
+    queryFn: ({ signal }) => api.passOdds(days, 1000, playbook, signal), enabled: live.trading?.enabled === true, ...retryBusy })
   const result = query.data
   const percent = (value: number) => `${(value * 100).toFixed(1)}%`
   return <Panel title="Evaluation pass odds" actions={<label className="flex items-center gap-2 text-xs">Trading days

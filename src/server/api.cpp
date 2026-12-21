@@ -350,7 +350,7 @@ json circuit_breaker_json(const CircuitBreakerStatus& breaker) {
           {"error", breaker.error.empty() ? json(nullptr) : json(breaker.error)}};
 }
 
-json status_json(const MetricsSource& source) {
+json status_json(const MetricsSource& source, const ApiAccess& access) {
   const EngineStatus s = source.status();
   const auto now = source.wall_time();
   auto notifications = source.configured_notifications() ? source.configured_notifications()->status() : json{
@@ -363,7 +363,7 @@ json status_json(const MetricsSource& source) {
                  {"platform", OPENPORT_BUILD_PLATFORM}}},
       {"trading", trading_status_json(s.trading)},
       {"accounts", account_ticks_json(s)},
-      {"series", series_status_json(source)},
+      {"series", series_status_json(source, access.server_paths)},
       {"notifications", std::move(notifications)},
       {"circuit_breaker", circuit_breaker_json(s.circuit_breaker)},
       {"market", market_json(now)},
@@ -1016,8 +1016,8 @@ ApiResponse notification_history(const ApiRequest& request, const MetricsSource&
                  {"sequence", std::to_string(kept.sequence)}, {"events", std::move(kept.events)}});
 }
 
-/// The GET routes. With `deferred`, a read whose Heston or SABR fit is not cached
-/// fills it and returns nullopt; without, every read is answered here.
+/// The GET routes. With `deferred`, a read whose Heston or SABR fit is not cached, or
+/// one of pass odds, fills it and returns nullopt; without, every read is answered here.
 std::optional<ApiResponse> read_api(const ApiRequest& request, const MetricsSource& source, DeferredRead* deferred) {
   if (request.method != "GET") {
     // A write route names its own methods; any other path is read here with GET only.
@@ -1028,7 +1028,8 @@ std::optional<ApiResponse> read_api(const ApiRequest& request, const MetricsSour
     return refused;
   }
   if (auto rejection = sandbox_visibility(request, source)) return *rejection;
-  if (auto response = playbook_read(request, source)) return *response;
+  if (auto response = playbook_read(request, source, deferred)) return *response;
+  if (deferred && deferred->run) return std::nullopt;
   if (auto response = paper_read(request, source)) return *response;
   const std::string_view target = request.target;
   const std::size_t question = target.find('?');
@@ -1049,7 +1050,7 @@ std::optional<ApiResponse> read_api(const ApiRequest& request, const MetricsSour
 
   if (path == "/api/status") {
     if (!query.empty()) return error(400, "status takes no query parameters");
-    auto status = status_json(source);
+    auto status = status_json(source, request.access);
     if (source.sandboxes()) status["sandboxes"] = {{"enabled", true}, {"idle_seconds", source.sandboxes()->idle().count()}};
     return ApiResponse{200, sandbox_tick(status.dump(), request.access)};
   }

@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <fstream>
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <sstream>
+#include <thread>
 #include <gtest/gtest.h>
 
 #include "openport/providers/replay.hpp"
@@ -2780,6 +2783,151 @@ TEST(ReplayRun, RestartPreservesTheSourceAndReexecutesItsInclusiveCommandPrefix)
     EXPECT_EQ(json::parse(again.body).at("replay").at("settled_through"), md::format_timestamp(market.time + 2 * md::kNanosPerSecond));
     EXPECT_TRUE(json::parse(replay_call(next_host, "GET", "/api/replay/history").body).dump().find("restarted_from") != std::string::npos);
   }
+}
+
+/// Engine threads launched while it is shut wait for it to open, as a restart that
+/// re-executes a long day would keep its host waiting.
+struct EngineGate {
+  std::mutex mutex;
+  std::condition_variable opened;
+  bool open = true;
+  int waiting = 0;
+  void set(bool value) {
+    { const std::lock_guard lock(mutex); open = value; }
+    opened.notify_all();
+  }
+  bool held() {
+    const std::lock_guard lock(mutex);
+    return waiting > 0;
+  }
+  std::thread launch(std::function<void()> run) {
+    return std::thread([this, run = std::move(run)] {
+      {
+        std::unique_lock lock(mutex);
+        ++waiting;
+        opened.wait(lock, [&] { return open; });
+        --waiting;
+      }
+      run();
+    });
+  }
+};
+
+TEST(ReplayRun, ReadsAnswerWhileARestartReexecutesAndLaterChangesWaitForIt) {
+  test::RecordingFile file;
+  write_stream(file.path, true);
+  EngineGate gate;
+  server::Engine::Options engine;
+  engine.paper_journal = file.directory / "main.jsonl";
+  engine.launch = [&gate](std::function<void()> run) { return gate.launch(std::move(run)); };
+  server::ReplayHost host({file.directory, engine, false});
+  // However the test ends, the engines finish before the host does.
+  const std::shared_ptr<void> opens(nullptr, [&gate](void*) { gate.set(true); });
+  const auto started = replay_call(host, "POST", "/api/replay", {{"file", "session.oprec"}, {"paused", true}});
+  ASSERT_EQ(started.status, 201) << started.body;
+  const auto id = json::parse(started.body).at("replay").at("id").get<std::string>();
+  ASSERT_TRUE(test::recording_eventually([&] { return !json::parse(host.tick()).at("replay").at("fast_forwarding").get<bool>(); }));
+  ASSERT_EQ(replay_call(host, "PUT", "/api/replay", {{"until", "+5s"}}).status, 200);
+
+  const auto send = [&](std::string method, std::string target, json body) {
+    auto done = std::make_shared<std::promise<server::ApiResponse>>();
+    auto reply = done->get_future();
+    server::ApiRequest request{std::move(method), std::move(target), body.dump()};
+    request.content_type = "application/json";
+    EXPECT_TRUE(host.handle(request, [done](server::ApiResponse response) { done->set_value(std::move(response)); }));
+    return reply;
+  };
+  gate.set(false);
+  auto restart = send("POST", "/api/replay", {{"restart", id}});
+  ASSERT_TRUE(test::recording_eventually([&] { return gate.held(); }));
+  // Its journal is on disk and unfinished: no listing offers it, and it cannot be opened.
+  std::string prepared;
+  for (const auto& entry : std::filesystem::directory_iterator(file.directory / "replays"))
+    if (entry.path().extension() == ".jsonl" && entry.path().stem().string().find("-restart-") != std::string::npos) prepared = entry.path().stem().string();
+  EXPECT_FALSE(prepared.empty());
+  // Reads from several clients at once, as the terminal's polls and /ws do.
+  std::vector<std::future<void>> readers;
+  for (int i = 0; i < 4; ++i)
+    readers.push_back(std::async(std::launch::async, [&] {
+      for (int n = 0; n < 5; ++n) {
+        const auto listing = replay_call(host, "GET", "/api/replay");
+        EXPECT_EQ(listing.status, 200) << listing.body;
+        const auto body = json::parse(listing.body);
+        EXPECT_EQ(body.at("replay").at("id").get<std::string>(), id);
+        for (const auto& run : body.at("history")) EXPECT_NE(run.at("id").get<std::string>(), prepared);
+        EXPECT_EQ(replay_call(host, "GET", "/api/replay/packs").status, 200);
+        const auto history = replay_call(host, "GET", "/api/replay/history");
+        EXPECT_EQ(history.status, 200) << history.body;
+        EXPECT_EQ(history.body.find(prepared), std::string::npos);
+      }
+    }));
+  for (auto& reader : readers) reader.get();
+  const auto early = replay_call(host, "GET", "/api/replay/history/" + prepared);
+  EXPECT_EQ(early.status, 409) << early.body;
+  EXPECT_EQ(json::parse(early.body).at("error").at("code").get<std::string>(), "REPLAY_RUNNING");
+  EXPECT_EQ(restart.wait_for(0s), std::future_status::timeout);
+  // Changes sent meanwhile keep their order: a second restart, then a stop of what it started.
+  auto second = send("POST", "/api/replay", {{"restart", id}});
+  auto stopped = send("DELETE", "/api/replay", json::object());
+  gate.set(true);
+  const auto first_reply = restart.get();
+  ASSERT_EQ(first_reply.status, 201) << first_reply.body;
+  EXPECT_EQ(json::parse(first_reply.body).at("replay").at("id").get<std::string>(), prepared);
+  const auto second_reply = second.get();
+  ASSERT_EQ(second_reply.status, 201) << second_reply.body;
+  EXPECT_NE(json::parse(second_reply.body).at("replay").at("id").get<std::string>(), prepared);
+  EXPECT_EQ(stopped.get().status, 200);
+  const auto after = json::parse(replay_call(host, "GET", "/api/replay").body);
+  EXPECT_TRUE(after.at("replay").is_null());
+  EXPECT_EQ(after.at("history").size(), 3U);
+  for (const auto& run : after.at("history")) EXPECT_FALSE(run.contains("error")) << run.dump();
+  EXPECT_TRUE(server::verify_run(file.directory / "replays" / (prepared + ".jsonl")).matched);
+}
+
+TEST(ReplayRun, AShutdownEndsARestartPartWayAndDiscardsItsRun) {
+  test::RecordingFile file;
+  write_stream(file.path, true);
+  EngineGate gate;
+  server::Engine::Options engine;
+  engine.paper_journal = file.directory / "main.jsonl";
+  engine.launch = [&gate](std::function<void()> run) { return gate.launch(std::move(run)); };
+  std::string id;
+  std::future<server::ApiResponse> restart, queued;
+  {
+    server::ReplayHost host({file.directory, engine, false});
+    const std::shared_ptr<void> opens(nullptr, [&gate](void*) { gate.set(true); });
+    const auto started = replay_call(host, "POST", "/api/replay", {{"file", "session.oprec"}, {"paused", true}});
+    ASSERT_EQ(started.status, 201) << started.body;
+    id = json::parse(started.body).at("replay").at("id").get<std::string>();
+    ASSERT_TRUE(test::recording_eventually([&] { return !json::parse(host.tick()).at("replay").at("fast_forwarding").get<bool>(); }));
+    ASSERT_EQ(replay_call(host, "PUT", "/api/replay", {{"until", "+5s"}}).status, 200);
+    gate.set(false);
+    const auto send = [&](json body) {
+      auto done = std::make_shared<std::promise<server::ApiResponse>>();
+      auto reply = done->get_future();
+      server::ApiRequest request{"POST", "/api/replay", body.dump()};
+      request.content_type = "application/json";
+      EXPECT_TRUE(host.handle(request, [done](server::ApiResponse response) { done->set_value(std::move(response)); }));
+      return reply;
+    };
+    restart = send({{"restart", id}});
+    ASSERT_TRUE(test::recording_eventually([&] { return gate.held(); }));
+    queued = send({{"restart", id}});
+    auto stopping = std::async(std::launch::async, [&] { host.stop(); });
+    // The queued change is refused at once; the restart ends without re-executing the rest.
+    EXPECT_EQ(queued.get().status, 503);
+    gate.set(true);
+    stopping.get();
+  }
+  const auto ended = restart.get();
+  EXPECT_EQ(ended.status, 503) << ended.body;
+  EXPECT_EQ(json::parse(ended.body).at("error").at("code").get<std::string>(), "ENGINE_STOPPING");
+  for (const auto& entry : std::filesystem::directory_iterator(file.directory / "replays"))
+    EXPECT_EQ(entry.path().filename().string().find("-restart-"), std::string::npos) << entry.path();
+  // The source is as an interrupted run leaves it: it can still be resumed.
+  server::ReplayHost next({file.directory, engine, false});
+  const auto resumed = replay_call(next, "POST", "/api/replay", {{"resume", id}});
+  EXPECT_EQ(resumed.status, 201) << resumed.body;
 }
 
 TEST(ReplayRun, RestartRefusesVerificationAndChangedOrTruncatedSources) {

@@ -106,12 +106,16 @@ false).
 `DELETE /api/underlyings/NVDA` removes an underlying added this way: it is no longer
 polled and its views answer 404 `UNKNOWN_UNDERLYING`. One the server started with
 answers 409 `UNDERLYING_CONFIGURED`, and one an account holds a position or shares
-in, works an order on, or watches with an armed or repeating alert answers 409
-`UNDERLYING_IN_USE` naming the accounts: close, cancel or delete those first, since a
-position whose quotes stopped could no longer be marked or closed.
+in, works an order on, or watches with an armed or repeating alert, an open order's
+trigger (its follow-ups' and OCO partners' included) or a playbook set to
+stage or auto answers 409 `UNDERLYING_IN_USE` naming the accounts: close, cancel or
+delete those (or turn the playbook off) first, since a position whose quotes stopped
+could no longer be marked or closed, and a stop watching it would never fire.
 
 Added underlyings are not saved: after a restart openportd carries what `--symbols`
-names, so list one there to keep it. A recording (`--record`, `--record-dir`) keeps the
+names, so list one there to keep it. An account that still has a position, shares, an
+open order, an order trigger or an alert on an underlying the server does not carry gets
+an `UNDERLYING_NOT_CARRIED` warning, which openportd also prints as it starts. A recording (`--record`, `--record-dir`) keeps the
 underlyings it started with, as its header names them: an added one's events reach the
 engine but not the file, so every replay of a recorded day plays a fixed set. Its
 minute and daily chart history is fetched from Cboe as for the others, but dividend
@@ -226,7 +230,7 @@ The web terminal uses these routes, so anything it does can be scripted:
 | `POST /api/playbooks/{id}/evaluate`, `POST /api/signals/{id}`, `GET/POST/DELETE /api/playbooks/{id}/signal-secret` | Evaluate one live paper playbook now with a bearer token or a per-playbook webhook secret; issue, rotate or revoke that secret (admin) ([details](#signed-inbound-signals)) |
 | `GET /api/backtests/compare?ids=A,B` | Compare 2–8 finished/partial single or joint reports and sum independent run daily P&L; `combined.includes_joint` flags joint members; input/plan mismatches are flagged |
 | `GET/POST/DELETE /api/backtests`, `GET/PUT/DELETE /api/backtests/{id}` | Start a batch with exactly one of `playbook: "ID[@VERSION]"` or joint `playbooks: ["a@2", "b"]` (2–8 distinct IDs, lexical ID order), watch progress, read reports, pin, cancel or purge (`?purge=true`); mutations need replay scope |
-| `GET /api/account/pass-odds?days=N&samples=M&playbook=ID&seed=S` | Seeded estimate from historical equity days, not a prediction; needs ten days with intraday extremes (422 `PASS_ODDS_UNAVAILABLE` otherwise). `economics=true` adds challenge economics (expected value, break-even pass rate); `payout_odds` and `payout` replace the simulated first payout |
+| `GET /api/account/pass-odds?days=N&samples=M&playbook=ID&seed=S` | Seeded estimate from historical equity days, not a prediction; needs ten days with intraday extremes (422 `PASS_ODDS_UNAVAILABLE` otherwise). `economics=true` adds challenge economics (expected value, break-even pass rate); `payout_odds` and `payout` replace the simulated first payout. It runs on the background worker model fits use: 503 `FIT_BUSY` with `Retry-After` when four are already queued |
 | `POST /api/account/rules-compare` | Read access: replay the live account's recorded attempt against its rules and up to seven presets (`plans`) or custom rule sets (`rules`), showing where each passes, fails or locks; nothing is re-executed ([details](paper-trading.md#comparing-rule-sets-on-the-recorded-attempt)) |
 | `POST /api/rule-packs/validate` | Read access: check a versioned rule pack and return it normalized; nothing is stored ([format](paper-trading.md#versioned-rule-packs)) |
 | `GET /api/strategy-template?symbol=SPX&expiry=ID&template=JSON` | Shared server leg selection for terminal templates and playbooks |
@@ -246,7 +250,7 @@ The web terminal uses these routes, so anything it does can be scripted:
 | `POST /api/trades/group`, `/api/trades/ungroup` | Join open round trips' trades into one whole trade, or take a round trip out of its trade |
 | `PUT /api/risk/limits`, `PUT /api/risk/guardrails`, `POST /api/risk/kill` | Set per-symbol `underlying_overrides` (a full replacement map, omitted/empty removes all); tighten rules now or queue looser values for rollover; set personal guardrails; trip or reset the kill switch |
 | `GET /api/plans`, `POST /api/account/reset` | The plans, and a new attempt; optional `fill_model` selects `as_displayed`, `conservative`, `midpoint` or `queue`, optional `queue_seed`, `stop_stress_ticks` and `stop_stress_percent` set queue fills' seed and stop stress (program rules), and optional `margin`, `account_type` (`margin`, `cash`, `ira`), `house_margin_percent` and `pm_vol_shock` set the account's margin |
-| `POST /api/sandboxes` | Create a private demo practice account and return its token once; unauthenticated when enabled, 404 when off, 429 `SANDBOX_CAPACITY`, `SANDBOX_CLIENT_RATE` or `SANDBOX_GLOBAL_RATE`, 503 `SANDBOX_UNAVAILABLE`; rate limits carry `Retry-After` |
+| `POST /api/sandboxes` | Create a private demo practice account and return its token once; unauthenticated when enabled, 400 `INVALID_REQUEST` for any option, 404 when off, 429 `SANDBOX_CAPACITY`, `SANDBOX_CLIENT_RATE` or `SANDBOX_GLOBAL_RATE`, 503 `SANDBOX_UNAVAILABLE`; rate limits carry `Retry-After` |
 | `PATCH /api/accounts/{id}`, `DELETE /api/accounts/{id}` | Admin: rename/archive/unarchive or delete named live accounts; archived accounts are readable but frozen, `GET /api/accounts?archived=true` includes them; deletion retains files and reserves the ID |
 | `GET /api/accounts`, `POST /api/accounts` | List the accounts or create one (`plan_id` accompanies each plan name; null for custom evaluation/verification rules; custom funded rules are refused), with optional `copy_settings_from` (active limits and guardrails), `fill_model` and margin settings as for a reset; account routes take `?account=ID`; sandbox tokens default to their own account, other credentials to main |
 | `GET`, `POST`, `PUT`, `DELETE /api/replay` | List recordings, scenarios and run history; start `{file}` or `{scenario}` (`demo` also accepted), with `plan`, `speed`, `start_at`, `paused` and scenario `seed`/`date`, or continue an interrupted saved run with `{resume}`; control or stop. `/api/replay/X` mirrors `/api/X`; replay scope also permits reset, limits, guardrails and kill on the isolated account |

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useState } from "react"
 import { api } from "../api/client"
 import { useLive } from "../api/live"
+import { retryBusy } from "../api/query-client"
 import type { Account, Plan, RulePack, RulePackValidation, RuleReplaySet, RulesCompareResponse } from "../api/trading-types"
 import { decisionLabel } from "../lib/plan-rules"
 import { packFile, packPlans, useRulePacks, withPack } from "../lib/rule-packs"
@@ -179,7 +180,7 @@ export function ChallengeEconomicsPanel() {
   const override = { ...(odds.trim() !== "" && Number.isFinite(Number(odds)) ? { payout_odds: Math.min(1, Math.max(0, Number(odds) / 100)) } : {}),
     ...(payout.trim() !== "" ? { payout: payout.trim() } : {}) }
   const query = useQuery({ queryKey: ["pass-economics", live.accountScope, live.trading?.account_version, override.payout_odds, override.payout],
-    queryFn: ({ signal }) => api.passEconomics(20, 1000, override, signal), enabled: live.trading?.enabled === true, retry: false })
+    queryFn: ({ signal }) => api.passEconomics(20, 1000, override, signal), enabled: live.trading?.enabled === true, ...retryBusy })
   const e = query.data?.economics
   const percent = (value: number | null | undefined) => value == null ? "—" : `${(value * 100).toFixed(1)}%`
   const dollars = (value: number | undefined) => value == null ? "—" : formatMoney(value.toFixed(2))

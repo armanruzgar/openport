@@ -1519,6 +1519,50 @@ TEST(PlaybookApi, PassOddsReturnsSeedLabelsAndClearHistoryAndParameterErrors) {
   snapshot->valuation_complete = false;
   EXPECT_EQ(code(server::handle_api({"GET", "/api/account/pass-odds"}, source)), "PASS_ODDS_UNAVAILABLE");
 }
+TEST(PlaybookApi, PassOddsRunOnTheDeferredWorkerWithTheSameAnswerAndRefuseAFullQueue) {
+  OddsSource source;
+  const auto* plan = server::find_plan("two-step-25k");
+  auto snapshot = std::make_shared<trading::TradingSnapshot>(); snapshot->equity = plan->initial_cash; snapshot->valuation_complete = true;
+  auto& e = snapshot->evaluation;
+  e.starting_balance = e.peak = e.day_open_equity = e.day_close_equity = plan->initial_cash;
+  e.floor = plan->initial_cash - plan->rules.max_drawdown;
+  e.days = history(money("300"), money("-250"), money("400"));
+  source.view->snapshot = snapshot; source.view->config.rules = plan->rules;
+  const auto caller = std::this_thread::get_id();
+  using Answer = std::pair<server::ApiResponse, std::thread::id>;
+  const auto ask = [&](const std::string& target) {
+    auto done = std::make_shared<std::promise<Answer>>();
+    auto reply = done->get_future();
+    server::handle_api_async({"GET", target}, source, [done](server::ApiResponse response) {
+      done->set_value({std::move(response), std::this_thread::get_id()});
+    });
+    return reply;
+  };
+  for (const std::string target : {"/api/account/pass-odds?samples=200&seed=7", "/api/account/pass-odds?samples=200&seed=7&economics=true"}) {
+    const auto [response, thread] = ask(target).get();
+    ASSERT_EQ(response.status, 200) << response.body;
+    EXPECT_NE(thread, caller) << "the simulation must not run on an HTTP thread";
+    EXPECT_EQ(response.body, server::handle_api({"GET", target}, source).body);
+  }
+  // A malformed query is answered at once; an account without enough history as before.
+  EXPECT_EQ(ask("/api/account/pass-odds?days=0").get().second, caller);
+  // The worker holds one estimate and queues four; the next is told to retry.
+  std::promise<void> release, entered;
+  server::handle_api_async({"GET", "/api/account/pass-odds?samples=1"}, source,
+                           [&, held = release.get_future().share()](server::ApiResponse) { entered.set_value(); held.wait(); });
+  entered.get_future().get();
+  std::vector<std::future<Answer>> queued;
+  for (int i = 0; i < 4; ++i) queued.push_back(ask("/api/account/pass-odds?samples=1"));
+  const auto [busy, busy_thread] = ask("/api/account/pass-odds?samples=1").get();
+  release.set_value();
+  EXPECT_EQ(busy_thread, caller);
+  EXPECT_EQ(busy.status, 503);
+  EXPECT_EQ(busy.retry_after, 2);
+  EXPECT_EQ(json::parse(busy.body).at("error").at("code").get<std::string>(), "FIT_BUSY");
+  for (auto& answer : queued) EXPECT_EQ(answer.get().first.status, 200);
+  snapshot->evaluation.days.clear();
+  EXPECT_EQ(ask("/api/account/pass-odds").get().first.status, 422);
+}
 TEST(PlaybookApi, PassOddsAddChallengeEconomicsForAProgram) {
   OddsSource source;
   const auto* plan = server::find_plan("two-step-25k");

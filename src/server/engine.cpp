@@ -353,34 +353,18 @@ md::Timestamp Engine::watched_since(const std::string& symbol, md::Timestamp sta
 }
 
 std::vector<std::string> Engine::accounts_using(const std::string& symbol) const {
-  const auto option_on = [&](const std::string& osi) {
-    const auto contract = md::parse_osi(osi);
-    return contract && contract->underlying == symbol;
-  };
-  const auto chain_on = [&](const trading::OrderRequest& request) {
-    const auto names = trading::chain_symbols(request);
-    return std::any_of(names.begin(), names.end(), option_on);
-  };
   std::vector<std::string> users;
-  for (const auto& [id, view] : desk_.views()) {
-    if (!view || !view->snapshot) continue;
-    const auto& s = *view->snapshot;
-    // As affects_trading gathers them: what it holds, works, or watches with an alert.
-    bool uses = false;
-    for (const auto& p : s.positions) uses = uses || p.position.contract.underlying == symbol;
-    for (const auto& order : s.open_orders) uses = uses || chain_on(order.request);
-    for (const auto& stock : s.stocks) uses = uses || stock.position.symbol == symbol;
-    for (const auto& order : s.stock_orders) uses = uses || (order.open() && order.request.symbol == symbol);
-    for (const auto& alert : s.alerts) {
-      if (uses || (!alert.armed && !alert.spec.repeat)) continue;
-      const auto& c = alert.spec.condition;
-      uses = (c.scope == trading::AlertScope::Underlying && c.symbol == symbol) ||
-             (c.scope == trading::AlertScope::Contract && option_on(c.symbol));
-      for (const auto& leg : c.legs) uses = uses || option_on(leg.symbol);
-    }
-    if (uses) users.push_back(id);
-  }
+  for (const auto& [id, view] : desk_.views())
+    if (view && view->snapshot && (underlyings_in_use(*view->snapshot).contains(symbol) || desk_.playbook_watches(id, symbol)))
+      users.push_back(id);
   return users;
+}
+
+void Engine::carry_added() {
+  std::vector<std::string> added;
+  for (const auto& item : added_) added.push_back(item.symbol);
+  desk_.set_added_underlyings(std::move(added));
+  publish_desk();
 }
 
 void Engine::apply_underlying(PendingUnderlying& pending) {
@@ -436,6 +420,7 @@ void Engine::apply_underlying(PendingUnderlying& pending) {
           status_.underlyings[symbol] = health;
         }
         provider_.update_underlyings(list);
+        carry_added();
         if (options_.added_underlying) options_.added_underlying(symbol);
         reply.status = 201;
         reply.message = "Subscribed to " + symbol + "; its data arrives with the feed's next poll";
@@ -449,8 +434,8 @@ void Engine::apply_underlying(PendingUnderlying& pending) {
   } else if (const auto users = accounts_using(symbol); !users.empty()) {
     std::string names;
     for (const auto& id : users) names += (names.empty() ? "" : ", ") + id;
-    refuse(409, "UNDERLYING_IN_USE", symbol + " has positions, working orders or alerts in " + names +
-           "; close, cancel or delete them first");
+    refuse(409, "UNDERLYING_IN_USE", symbol + " has positions, working orders, order triggers, alerts or playbooks watching it in " +
+           names + "; close, cancel or delete them, or turn the playbooks off, first");
   } else {
     const auto list = polled(symbol);
     // Its last poll may still report: dropped_ keeps it out of health and analytics.
@@ -466,6 +451,7 @@ void Engine::apply_underlying(PendingUnderlying& pending) {
       metrics_.erase(symbol);
     }
     provider_.update_underlyings(list);
+    carry_added();
     reply.message = "Unsubscribed from " + symbol;
   }
   reply.subscription = underlying_subscription();

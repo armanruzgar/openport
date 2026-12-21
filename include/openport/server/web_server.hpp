@@ -34,7 +34,8 @@ class WebServer {
  public:
   /// `allowed_hosts` names the server may be addressed by besides IP addresses,
   /// localhost and the allowed origins' hosts (see host_allowed).
-  /// `read_timeout` bounds each HTTP request read, including keep-alive idle time.
+  /// `read_timeout` bounds each HTTP request body and keep-alive idle time; a request
+  /// header is due sooner (kHttpHeaderTimeout).
   /// API completion waits have no deadline; a response write gets 60 seconds for each
   /// piece the client takes, however long the whole response takes.
   WebServer(std::string address, unsigned short port, std::filesystem::path web_root,
@@ -71,8 +72,15 @@ class WebServer {
 
   /// Replace the default memory-only signal secret store before start.
   void set_signal_secrets(std::shared_ptr<SignalSecrets> secrets);
+  /// Directories the server keeps files in, cut from every path in API answers and live
+  /// updates for callers who may not see them (ApiAccess::server_paths): a stored error
+  /// that names a file then names it alone. Set before start.
+  void set_private_directories(const std::vector<std::filesystem::path>& directories);
   /// Caps open HTTP connections (kHttpSessionMax by default); set before start.
   void set_http_session_limit(std::size_t limit);
+  /// The time a connection has to send a request header (kHttpHeaderTimeout by default);
+  /// set before start.
+  void set_http_header_timeout(std::chrono::steady_clock::duration timeout);
   /// Caps open WebSocket sessions (kWebSocketSessionMax by default); set before start.
   void set_websocket_session_limit(std::size_t limit);
 

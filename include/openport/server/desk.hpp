@@ -42,6 +42,11 @@ struct OpeningQuotation {
 /// (desk.cpp), and nothing else.
 inline constexpr int kReplayDriver = 14;
 
+/// What an account has on each underlying it depends on, by underlying: "positions",
+/// "shares", "working orders" (their chains and share orders included), "order
+/// triggers" that watch another underlying, and "alerts" that can still fire.
+[[nodiscard]] std::map<std::string, std::set<std::string>> underlyings_in_use(const trading::TradingSnapshot& snapshot);
+
 /// Single-owner market-to-account kernel. The caller supplies both clocks and
 /// drain boundaries; this class has no threads, queue, HTTP or clock reads.
 class Desk {
@@ -153,6 +158,11 @@ class Desk {
   void set_dividends(std::vector<trading::Dividend> dividends);
   /// Replaces the splits day rollovers apply (Options::corporate_actions at first).
   void set_corporate_actions(std::vector<trading::CorporateAction> actions);
+  /// The underlyings carried besides the subscription's own (added while running). An
+  /// account that depends on one not carried is warned (UNDERLYING_NOT_CARRIED).
+  void set_added_underlyings(std::vector<std::string> added);
+  /// Whether a playbook `account` stages or trades automatically reads `symbol`.
+  [[nodiscard]] bool playbook_watches(const std::string& account, const std::string& symbol) const;
   /// Replaces the published opening quotations AM settlement reads (see Options).
   void set_opening_quotations(std::vector<OpeningQuotation> quotations);
   void set_publication_sink(std::function<void(std::string_view, const TradingView&)> sink) {
@@ -267,6 +277,7 @@ class Desk {
   std::optional<RunIdentity> run_;  ///< What options_.run_input replays, for exports.
   std::string provider_;
   md::Subscription subscription_;
+  std::vector<std::string> added_underlyings_;
   md::Capabilities capabilities_;
   analytics::ChainBook book_;
   /// Recent cumulative volume reports by instrument, oldest first, for minute_volume.

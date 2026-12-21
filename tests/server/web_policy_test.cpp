@@ -409,6 +409,88 @@ TEST(WebServer, ConnectionsBeyondTheCapAreClosedAtOnceAndFreedSlotsServeAgain) {
   web.stop();
 }
 
+/// Sends one request on `socket` and reads its response; false when the server closed it.
+bool round_trip(tcp::socket& socket) {
+  http::request<http::empty_body> request{http::verb::get, "/api/status", 11};
+  request.set(http::field::host, "localhost");
+  beast::error_code ec;
+  http::write(socket, request, ec);
+  beast::flat_buffer buffer;
+  http::response<http::string_body> response;
+  if (!ec) http::read(socket, buffer, response, ec);
+  return !ec && response.result_int() == 200;
+}
+
+// Connections that say nothing held every slot for a minute each, so a few hundred of
+// them, renewed as they closed, kept the terminal and the API out.
+TEST(WebServer, AtTheCapANewConnectionTakesTheOldestSilentOnesPlace) {
+  server::WebServer web("127.0.0.1", 0, {}, [](const auto&) { return server::ApiResponse{200, "{}"}; });
+  web.set_http_session_limit(2);
+  web.start(2);
+  asio::io_context io;
+  const tcp::endpoint endpoint{asio::ip::make_address("127.0.0.1"), web.port()};
+  tcp::socket oldest(io), silent(io), served(io), refused(io);
+  oldest.connect(endpoint);
+  asio::write(oldest, asio::buffer(std::string_view("GET /api/status HTTP/1.1\r\n")));
+  silent.connect(endpoint);
+  served.connect(endpoint);
+  EXPECT_TRUE(round_trip(served));
+  char byte;
+  beast::error_code closed;
+  oldest.read_some(asio::buffer(&byte, 1), closed);
+  EXPECT_TRUE(closed == asio::error::eof || closed == asio::error::connection_reset) << closed.message();
+  // The other silent one kept its place, and both now hold theirs: they sent a request.
+  EXPECT_TRUE(round_trip(silent));
+  refused.connect(endpoint);
+  refused.read_some(asio::buffer(&byte, 1), closed);
+  EXPECT_TRUE(closed == asio::error::eof || closed == asio::error::connection_reset) << closed.message();
+  EXPECT_TRUE(round_trip(silent));
+  EXPECT_TRUE(round_trip(served));
+  web.stop();
+}
+
+TEST(WebServer, ARequestHeaderIsDueSoonButIdleConnectionsAndBodiesKeepTheirTime) {
+  server::WebServer web("127.0.0.1", 0, {}, [](const server::ApiRequest& request) { return server::ApiResponse{200, nlohmann::json{{"bytes", request.body.size()}}.dump()}; });
+  constexpr auto deadline = std::chrono::milliseconds(300);
+  web.set_http_header_timeout(deadline);
+  web.start(2);
+  asio::io_context io;
+  const tcp::endpoint endpoint{asio::ip::make_address("127.0.0.1"), web.port()};
+  tcp::socket kept(io), upload(io), stalled(io), later(io);
+  kept.connect(endpoint);
+  later.connect(endpoint);
+  upload.connect(endpoint);
+  ASSERT_TRUE(round_trip(kept));
+  ASSERT_TRUE(round_trip(later));
+  asio::write(upload, asio::buffer(std::string_view(
+      "POST /api/orders HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{")));
+  const auto closes = [&](tcp::socket& socket) {
+    char byte;
+    beast::error_code closed;
+    socket.read_some(asio::buffer(&byte, 1), closed);
+    return closed == asio::error::eof || closed == asio::error::connection_reset;
+  };
+  // The default read timeout is a minute: only the header deadline closes this one.
+  const auto started = std::chrono::steady_clock::now();
+  stalled.connect(endpoint);
+  asio::write(stalled, asio::buffer(std::string_view("GET /api/status HTTP/1.1\r\nHost: local")));
+  EXPECT_TRUE(closes(stalled));
+  EXPECT_GE(std::chrono::steady_clock::now() - started, deadline);
+  EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(50));
+  // Past the deadline, an idle kept-alive connection still serves and a slow body still arrives.
+  EXPECT_TRUE(round_trip(kept));
+  asio::write(upload, asio::buffer(std::string_view("}")));
+  beast::flat_buffer buffer;
+  http::response<http::string_body> response;
+  http::read(upload, buffer, response);
+  EXPECT_EQ(response.result_int(), 200U) << response.body();
+  EXPECT_EQ(nlohmann::json::parse(response.body()).at("bytes").get<int>(), 2);
+  // A later request on a kept-alive connection has the same time from its first byte.
+  asio::write(later, asio::buffer(std::string_view("GET /api/st")));
+  EXPECT_TRUE(closes(later));
+  web.stop();
+}
+
 // Sessions free up as other clients leave, so an upgrade past the limit is told to
 // retry, and is served once a session has closed.
 TEST(WebServer, AWebSocketPastTheSessionLimitIsAskedToRetryUntilOneCloses) {
@@ -1038,6 +1120,29 @@ TEST_F(StaticFiles, TokenFilesOthersCanReadAreRefused) {
   EXPECT_EQ(file->snapshot()->tokens.size(), 1U);  // the last good set stays
 }
 
+// An editor that saved the new tokens 0644 had them refused, and the chmod that put it
+// right changed neither size nor modification time, so the old tokens kept working.
+TEST_F(StaticFiles, CorrectingATokenFilesPermissionsAloneAppliesItsNewContents) {
+  const auto path = parent / "tokens";
+  const auto owner_only = fs::perms::owner_read | fs::perms::owner_write;
+  { std::ofstream(path) << "owner admin owner-secret\n"; }
+  fs::permissions(path, owner_only);
+  const auto file = std::make_shared<server::TokenFile>(path);
+  ASSERT_EQ(file->snapshot()->tokens.front().name, "owner");
+  testing::internal::CaptureStderr();
+  { std::ofstream(path) << "rotated admin rotated-secret\n"; }
+  fs::permissions(path, owner_only | fs::perms::group_read | fs::perms::others_read);
+  const auto written = fs::last_write_time(path);
+  // Every request asks; a file that stays wrong is reported once.
+  for (int i = 0; i < 100; ++i) EXPECT_EQ(file->snapshot()->tokens.front().name, "owner");
+  const auto logged = testing::internal::GetCapturedStderr();
+  EXPECT_NE(logged.find("chmod 600"), std::string::npos) << logged;
+  EXPECT_EQ(logged.find("token reload"), logged.rfind("token reload")) << logged;
+  fs::permissions(path, owner_only);
+  EXPECT_EQ(fs::last_write_time(path), written);
+  EXPECT_EQ(file->snapshot()->tokens.front().name, "rotated");
+}
+
 TEST_F(StaticFiles, TokenReloadRouteChecksAdminAndRevokesExistingWebSockets) {
   const auto path = parent / "tokens";
   { std::ofstream(path) << "owner admin owner-secret\nreader read reader-secret\n"; }
@@ -1320,6 +1425,56 @@ TEST(WebPolicy, FillCalibrationNeedsAReadTokenEvenWhereReadsArePublic) {
   EXPECT_TRUE(check({"127.0.0.1", "", {}, tokens, true}, ""));
   EXPECT_TRUE(check({"127.0.0.1", "legacy-secret", {}}, ""));
   EXPECT_FALSE(check({"127.0.0.1", "legacy-secret", {}}, "legacy-secret"));
+}
+
+// Where the server keeps its files is told to an admin token, and to anyone on an open
+// loopback bind, not to a public reader or a narrower token.
+TEST(WebPolicy, OnlyAnAdminTokenOrAnOpenLoopbackBindMaySeeServerPaths) {
+  const auto tokens = server::parse_token_file("reader read reader-secret\nowner admin owner-secret");
+  const auto sees = [](const server::WritePolicy& policy, const std::string& secret) {
+    server::ApiRequest request{"GET", "/api/replay"};
+    if (!secret.empty()) request.authorization = "Bearer " + secret;
+    EXPECT_FALSE(server::check_api_write(request, policy, nullptr, &request.access)) << secret;
+    return request.access.server_paths;
+  };
+  EXPECT_FALSE(server::ApiAccess{}.server_paths);
+  EXPECT_TRUE(sees({"127.0.0.1", "", {}}, ""));
+  const server::WritePolicy shared{"0.0.0.0", "", {}, tokens};
+  EXPECT_FALSE(sees(shared, ""));
+  EXPECT_FALSE(sees(shared, "reader-secret"));
+  EXPECT_TRUE(sees(shared, "owner-secret"));
+  // A legacy write token is an admin's; without it a loopback bind that needs one tells nothing.
+  EXPECT_FALSE(sees({"127.0.0.1", "legacy-secret", {}}, ""));
+  EXPECT_TRUE(sees({"127.0.0.1", "legacy-secret", {}}, "legacy-secret"));
+}
+
+// Stored errors name the file they are about in full. A reader who may not see where the
+// server keeps its files gets the name alone, from any route.
+TEST(WebServer, StoredErrorsNameTheirFilesInFullOnlyToWhoeverMaySeeServerPaths) {
+  const std::string error = "market halts: cannot read /srv/open port/data/market-halts.json; see /srv/open port/data/candles/SPX.csv";
+  const auto body = nlohmann::json{{"error", error}, {"url", "https://example.com/srv/x"}}.dump();
+  const auto get = [&](std::string token, const std::string& secret) {
+    server::WebServer web("127.0.0.1", 0, {}, [&](const auto&) { return server::ApiResponse{200, body}; }, {}, std::move(token));
+    web.set_private_directories({{}, "/", "/srv/open port", "/srv/open port/data/", "/srv/open port/data/candles"});
+    web.start(1);
+    asio::io_context io;
+    tcp::socket socket(io);
+    socket.connect({asio::ip::make_address("127.0.0.1"), web.port()});
+    http::request<http::empty_body> request{http::verb::get, "/api/status", 11};
+    request.set(http::field::host, "localhost");
+    if (!secret.empty()) request.set(http::field::authorization, "Bearer " + secret);
+    http::write(socket, request);
+    beast::flat_buffer buffer;
+    http::response<http::string_body> response;
+    http::read(socket, buffer, response);
+    web.stop();
+    return nlohmann::json::parse(response.body());
+  };
+  EXPECT_EQ(get("", "")["error"], error);  // an open loopback bind
+  EXPECT_EQ(get("legacy-secret", "legacy-secret")["error"], error);
+  const auto reader = get("legacy-secret", "");
+  EXPECT_EQ(reader["error"], "market halts: cannot read market-halts.json; see SPX.csv");
+  EXPECT_EQ(reader["url"], "https://example.com/srv/x");
 }
 
 TEST(WebPolicy, RequireTokenProtectsLoopbackReadsAndWritesAndAttributesActors) {

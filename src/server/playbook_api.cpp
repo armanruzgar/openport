@@ -1,4 +1,5 @@
 #include "playbook_api.hpp"
+#include "metric_cache.hpp"
 #include "openport/server/plans.hpp"
 #include "openport/server/playbooks.hpp"
 #include "openport/trading/history.hpp"
@@ -197,7 +198,7 @@ std::vector<trading::EvaluationDay> playbook_days(const TradingView& view, const
   return result;
 }
 }
-std::optional<ApiResponse> playbook_read(const ApiRequest& request, const MetricsSource& source) {
+std::optional<ApiResponse> playbook_read(const ApiRequest& request, const MetricsSource& source, DeferredRead* deferred) {
   const auto path = request.target.substr(0, request.target.find('?'));
   if (path != "/api/playbooks" && !path.starts_with("/api/playbooks/") && path != "/api/account/pass-odds" && path != "/api/strategy-template") return {};
   json parameters;
@@ -273,20 +274,29 @@ std::optional<ApiResponse> playbook_read(const ApiRequest& request, const Metric
         return api_error(422, "PASS_ODDS_UNAVAILABLE", "Pass odds require complete current equity marks");
       const auto id = parameters.value("playbook", "");
       if (!id.empty() && !catalogue.at("definitions").contains(id)) return api_error(404, "UNKNOWN_PLAYBOOK", "Unknown playbook");
-      trading::PassOdds result;
-      json costs = nullptr;
-      try {
-        const auto history = playbook_days(*view, id);
-        result = trading::pass_odds(view->snapshot->evaluation, view->config.rules, view->snapshot->equity,
-            history, static_cast<int>(days), static_cast<int>(samples), seed);
-        if (economics) costs = economics_json(*view, history, static_cast<int>(days), static_cast<int>(samples), seed, payout_odds, payout);
-      } catch (const std::invalid_argument& error) { return api_error(422, "PASS_ODDS_UNAVAILABLE", error.what()); }
-      return ApiResponse{200, json{{"economics", costs}, {"pass", result.pass}, {"fail", result.fail}, {"neither", result.neither},
-          {"median_days_to_pass", result.median_days_to_pass ? json(*result.median_days_to_pass) : json(nullptr)},
-          {"historical_days", result.historical_days}, {"seed", std::to_string(result.seed)}, {"days", days}, {"samples", samples},
-          {"block_days", 3}, {"label", "Estimate from past results, not a prediction"},
-          {"history_basis", id.empty() ? "Account equity days with recorded intraday extremes" : "Days attributable exclusively to this playbook; mixed days excluded"},
-          {"path_assumption", "Open, recorded low/high in timestamp order, close; moves between these observations are unknown"}, {"simulated", true}}.dump()};
+      // The simulation can take seconds: it reads the immutable view alone, so it can
+      // run after this returns, on the deferred worker.
+      const auto estimate = [view, id, days, samples, seed, economics, payout_odds, payout]() -> ApiResponse {
+        try {
+          trading::PassOdds result;
+          json costs = nullptr;
+          try {
+            const auto history = playbook_days(*view, id);
+            result = trading::pass_odds(view->snapshot->evaluation, view->config.rules, view->snapshot->equity,
+                history, static_cast<int>(days), static_cast<int>(samples), seed);
+            if (economics) costs = economics_json(*view, history, static_cast<int>(days), static_cast<int>(samples), seed, payout_odds, payout);
+          } catch (const std::invalid_argument& error) { return api_error(422, "PASS_ODDS_UNAVAILABLE", error.what()); }
+          return ApiResponse{200, json{{"economics", costs}, {"pass", result.pass}, {"fail", result.fail}, {"neither", result.neither},
+              {"median_days_to_pass", result.median_days_to_pass ? json(*result.median_days_to_pass) : json(nullptr)},
+              {"historical_days", result.historical_days}, {"seed", std::to_string(result.seed)}, {"days", days}, {"samples", samples},
+              {"block_days", 3}, {"label", "Estimate from past results, not a prediction"},
+              {"history_basis", id.empty() ? "Account equity days with recorded intraday extremes" : "Days attributable exclusively to this playbook; mixed days excluded"},
+              {"path_assumption", "Open, recorded low/high in timestamp order, close; moves between these observations are unknown"}, {"simulated", true}}.dump()};
+        } catch (const std::exception& error) { return api_error(400, "INVALID_PLAYBOOK", error.what()); }
+      };
+      if (!deferred) return estimate();
+      deferred->run = estimate;
+      return std::nullopt;
     }
     if (path != "/api/playbooks") {
       const auto id = path.substr(std::string("/api/playbooks/").size());

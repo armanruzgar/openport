@@ -364,6 +364,13 @@ nlohmann::json verification_cost(const JournalScan& scan, const nlohmann::json& 
   }
   return verification_cost(bytes, records, replay);
 }
+std::string without_directory(std::string message, const std::filesystem::path& file) {
+  if (file.empty() || !file.is_absolute()) return message;
+  const auto path = file.string(), name = file.filename().string();
+  for (auto at = message.find(path); at != std::string::npos; at = message.find(path, at + name.size()))
+    message.replace(at, path.size(), name);
+  return message;
+}
 RunVerification verify_run(const std::filesystem::path& journal,
     const std::function<bool()>& cancelled,
     const std::function<void(std::uint64_t, std::uint64_t)>& progress) {
@@ -554,12 +561,7 @@ RunVerification verify_run(const std::filesystem::path& journal,
         (result.cut ? "; the journal ends part way through its last operation, as a crash leaves it" : "");
   } catch (const std::filesystem::filesystem_error& error) { result.message = error.code().message(); }
   catch (const std::exception& error) { result.message = error.what(); }
-  for (const auto& file : private_paths) {
-    if (file.empty() || !file.is_absolute()) continue;
-    const auto path = file.string();
-    for (auto at = result.message.find(path); at != std::string::npos; at = result.message.find(path, at + file.filename().string().size()))
-      result.message.replace(at, path.size(), file.filename().string());
-  }
+  for (const auto& file : private_paths) result.message = without_directory(std::move(result.message), file);
   result.message = label + result.message;
   return result;
 }

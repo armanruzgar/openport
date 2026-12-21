@@ -137,7 +137,7 @@
       },
       "delete": {
         "summary": "Unsubscribe from an underlying added while running",
-        "description": "Requires admin. Removes an underlying added with POST /api/underlyings: it is no longer polled and its analytics are no longer published. 409 UNDERLYING_CONFIGURED for one the server started with (--symbols); 409 UNDERLYING_IN_USE, naming the accounts, while an account holds a position or shares in it, works an order on it or has an armed or repeating alert on it; 404 UNKNOWN_UNDERLYING for one it does not carry; 409 SUBSCRIPTION_FIXED where the underlyings cannot change; 503 ENGINE_BUSY with Retry-After while the engine's inbox is full.",
+        "description": "Requires admin. Removes an underlying added with POST /api/underlyings: it is no longer polled and its analytics are no longer published. 409 UNDERLYING_CONFIGURED for one the server started with (--symbols); 409 UNDERLYING_IN_USE, naming the accounts, while an account holds a position or shares in it, works an order on it, watches it with an open order's trigger (its follow-ups' and OCO partners' included), has an armed or repeating alert on it or runs a playbook on it in stage or auto; 404 UNKNOWN_UNDERLYING for one it does not carry; 409 SUBSCRIPTION_FIXED where the underlyings cannot change; 503 ENGINE_BUSY with Retry-After while the engine's inbox is full.",
         "x-scope": "admin",
         "responses": {
           "200": {
@@ -4845,6 +4845,23 @@
           },
           "default": {
             "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "description": "FIT_BUSY: the worker that runs these estimates and model fits has a full queue. Retry-After gives the seconds to wait.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -5477,6 +5494,16 @@
                       "const": true
                     }
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REQUEST: creation takes no options, so the body is empty or {} and the path has no query.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -9322,7 +9349,7 @@
           },
           "series": {
             "type": "object",
-            "description": "Local minute volatility history (--series-dir): whether it records, where, the rows written today and the latest write and error; disabled for replays, the demo and --no-series.",
+            "description": "Local minute volatility history (--series-dir): whether it records, where, the rows written today and the latest write and error; disabled for replays, the demo and --no-series. directory is null, and last_error names files within it, unless the caller holds an admin token or the server is open on a loopback address.",
             "required": [
               "enabled",
               "directory",
@@ -11413,7 +11440,8 @@
             }
           },
           "directory": {
-            "type": "string"
+            "type": "string",
+            "description": "Where the server keeps recordings. Present only for an admin token, or on a loopback address that takes writes without one."
           },
           "recordings": {
             "type": "array",
@@ -11449,7 +11477,6 @@
           }
         },
         "required": [
-          "directory",
           "recordings",
           "replay"
         ]
@@ -21131,7 +21158,7 @@
       },
       "RiskWarning": {
         "type": "object",
-        "description": "Something about the held book worth acting on. actual and limit depend on the code: DELTA_LIMIT and VEGA_LIMIT the exposure and its limit; DELTA_HEADROOM the signed percent move that takes dollar delta to a limit and the threshold it is within; SOFT_FLOOR and SOFT_FLOOR_ROLLOVER equity and the soft floor; FLOOR_RATCHET the floor tomorrow and today; EXPIRY_DELIVERY buying power once the options expiring in the money today deliver, and zero; EARLY_ASSIGNMENT the mark and intrinsic value, or the time value and the dividend; EX_DIVIDEND the dividend a share; WARNINGS_UNAVAILABLE neither (the account's warnings could not be computed, for example a balance near the money range overflowing the expiry-delivery projection, and stand in its place). EXPIRY_DELIVERY names the strike delivery cost and projected buying power including fees and working reservations; it is warning whenever that buying power is negative, even before the pre-expiry cutoff, otherwise info. Before the cutoff it names the time for closing at market; only contracts still held because a close cannot fill deliver. On buying-power-enforced plans it explains that openings consuming unavailable buying power are refused until resolved, while closes that free buying power remain allowed.",
+        "description": "Something about the held book worth acting on. actual and limit depend on the code: DELTA_LIMIT and VEGA_LIMIT the exposure and its limit; DELTA_HEADROOM the signed percent move that takes dollar delta to a limit and the threshold it is within; SOFT_FLOOR and SOFT_FLOOR_ROLLOVER equity and the soft floor; FLOOR_RATCHET the floor tomorrow and today; EXPIRY_DELIVERY buying power once the options expiring in the money today deliver, and zero; EARLY_ASSIGNMENT the mark and intrinsic value, or the time value and the dividend; EX_DIVIDEND the dividend a share; UNDERLYING_NOT_CARRIED neither (the account has a position, shares, an open order, an order trigger or an alert on an underlying this server does not carry, so nothing updates it; live accounts only); WARNINGS_UNAVAILABLE neither (the account's warnings could not be computed, for example a balance near the money range overflowing the expiry-delivery projection, and stand in its place). EXPIRY_DELIVERY names the strike delivery cost and projected buying power including fees and working reservations; it is warning whenever that buying power is negative, even before the pre-expiry cutoff, otherwise info. Before the cutoff it names the time for closing at market; only contracts still held because a close cannot fill deliver. On buying-power-enforced plans it explains that openings consuming unavailable buying power are refused until resolved, while closes that free buying power remain allowed.",
         "properties": {
           "code": {
             "type": "string",
@@ -21146,6 +21173,7 @@
               "EARLY_ASSIGNMENT",
               "EX_DIVIDEND",
               "SOFT_FLOOR_UNUSED",
+              "UNDERLYING_NOT_CARRIED",
               "WARNINGS_UNAVAILABLE"
             ]
           },
@@ -24929,7 +24957,8 @@
             "minimum": 0
           },
           "directory": {
-            "type": "string"
+            "type": "string",
+            "description": "The run's directory on the server, which its relative journal paths resolve against. Present only for an admin token, or on a loopback address that takes writes without one."
           },
           "label": {
             "const": "Simulated trading on recorded or generated days. Not a prediction. Not investment advice."
@@ -32731,7 +32760,8 @@
             "minimum": 0
           },
           "directory": {
-            "type": "string"
+            "type": "string",
+            "description": "The run's directory on the server, which its relative journal paths resolve against. Present only for an admin token, or on a loopback address that takes writes without one."
           },
           "label": {
             "const": "Simulated trading on recorded or generated days. Not a prediction. Not investment advice."

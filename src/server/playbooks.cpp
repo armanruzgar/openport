@@ -622,6 +622,18 @@ bool Playbooks::enabled(std::string_view account) const {
   const auto found = modes.find(std::string(account));
   return found != modes.end() && std::any_of(found->begin(), found->end(), [](const auto& mode) { return mode != "off"; });
 }
+bool Playbooks::watches(std::string_view account, const std::string& symbol) const {
+  const auto modes = catalogue_.at("modes").value(std::string(account), json::object());
+  for (const auto& [id, mode] : modes.items()) {
+    const auto& record = catalogue_.at("definitions").at(id);
+    if (mode == "off" || record.at("deleted") == true) continue;
+    const auto& definition = record.at("versions").back();
+    const auto& underlyings = definition.at("underlyings");
+    if (std::find(underlyings.begin(), underlyings.end(), symbol) != underlyings.end() ||
+        (symbol == "VIX" && definition.at("conditions").contains("vix"))) return true;
+  }
+  return false;
+}
 Playbooks::Json Playbooks::publication(std::string_view account, bool replay) const {
   const auto owner = std::string(account);
   json result = catalogue_;

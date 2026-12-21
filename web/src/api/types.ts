@@ -624,6 +624,7 @@ export interface ReplayHistory extends ReplayState {
 export interface ReplayListing {
   write?: "open" | "token" | "disabled"
   history?: ReplayHistory[]
+  /** Where the server keeps recordings; absent for callers it does not tell its paths. */
   directory?: string
   recordings: ReplayRecording[]
   /** The default demo day, and every one; absent from older servers. */

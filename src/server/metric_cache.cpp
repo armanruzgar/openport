@@ -8,8 +8,8 @@
 
 namespace openport::server {
 namespace {
-/// One thread for Heston and SABR fits that API reads defer, so a fit of seconds
-/// never holds an HTTP I/O thread. Started on first use; joined at exit, when
+/// One thread for the Heston and SABR fits and simulations that API reads defer, so
+/// one of seconds never holds an HTTP I/O thread. Started on first use; joined at exit, when
 /// queued jobs are dropped (the web server has already severed their completions).
 class FitWorker {
  public:
@@ -62,8 +62,13 @@ ApiResponse fit_busy(std::string message) {
 
 void run_deferred(DeferredRead read, ApiCompletion complete) {
   const auto cache = read.cache;
+  const auto finished = [cache] {
+    if (!cache) return;
+    const std::lock_guard lock(cache->mutex);
+    cache->fitting = false;
+  };
   bool running = false;
-  {
+  if (cache) {
     const std::lock_guard lock(cache->mutex);
     running = std::exchange(cache->fitting, true);
   }
@@ -71,22 +76,18 @@ void run_deferred(DeferredRead read, ApiCompletion complete) {
     complete(fit_busy("A model fit for this snapshot is already running; retry shortly"));
     return;
   }
-  std::function<void()> job = [read = std::move(read), complete] {
+  std::function<void()> job = [run = std::move(read.run), complete, finished] {
     ApiResponse response;
-    try { response = read.run(); }
+    try { response = run(); }
     catch (const std::exception&) { response = api_error(500, "INTERNAL_ERROR", "Internal error"); }
     complete(std::move(response));
     // Cleared after completing, so a read refused as busy came before the answer.
-    const std::lock_guard lock(read.cache->mutex);
-    read.cache->fitting = false;
+    finished();
   };
   static FitWorker worker;
   if (worker.post(job)) return;
-  {
-    const std::lock_guard lock(cache->mutex);
-    cache->fitting = false;
-  }
-  complete(fit_busy("The model fit queue is full; retry shortly"));
+  finished();
+  complete(fit_busy(cache ? "The model fit queue is full; retry shortly" : "The server is busy with other estimates; retry shortly"));
 }
 
 std::shared_ptr<SurfaceFits> surface_cache(const std::shared_ptr<const analytics::UnderlyingMetrics>& metrics) {

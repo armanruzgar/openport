@@ -1782,6 +1782,19 @@ TEST(ReplayHost, ScenarioPacksPersistFixedChallengesAndExportVerificationInputs)
     server::ReplayHost host({file.directory, base});
     auto invalid_version = pack; invalid_version["version"] = 1.5;
     EXPECT_EQ(call(host, "POST", "/api/replay/packs", invalid_version.dump()).status, 400);
+    // A scenario's error names its field, not where the server would have kept it, and
+    // the listing names the recordings directory only to a caller who may see paths.
+    auto unreadable = pack; unreadable["scenario"]["volatility"] = 9;
+    const auto refused = call(host, "POST", "/api/replay/packs", unreadable.dump());
+    EXPECT_EQ(refused.status, 400);
+    EXPECT_NE(refused.body.find("scenario: volatility"), std::string::npos) << refused.body;
+    EXPECT_EQ(refused.body.find(file.directory.string()), std::string::npos) << refused.body;
+    EXPECT_FALSE(json::parse(call(host, "GET", "/api/replay").body).contains("directory"));
+    server::ApiRequest trusted{"GET", "/api/replay"};
+    trusted.access.server_paths = true;
+    EXPECT_TRUE(host.handle(trusted, [&](server::ApiResponse response) {
+      EXPECT_EQ(json::parse(response.body)["directory"], file.directory.string());
+    }));
     // B-118: a date the calendar does not know, or one whose expiries the clock cannot
     // hold, is refused in a pack and in a start.
     for (const auto* date : {"2021-12-31", "1970-01-01", "2201-01-02", "2262-04-11"}) {

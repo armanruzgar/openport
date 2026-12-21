@@ -1034,10 +1034,38 @@ void Desk::sample_equity(PaperAccount& account) {
   account.sampled_snapshot = current;
 }
 
+std::map<std::string, std::set<std::string>> underlyings_in_use(const trading::TradingSnapshot& snapshot) {
+  std::map<std::string, std::set<std::string>> uses;
+  const auto option = [&](const std::string& osi, const char* use) {
+    if (const auto contract = md::parse_osi(osi)) uses[contract->underlying].insert(use);
+  };
+  for (const auto& p : snapshot.positions) uses[p.position.contract.underlying].insert("positions");
+  for (const auto& stock : snapshot.stocks) uses[stock.position.symbol].insert("shares");
+  for (const auto& order : snapshot.open_orders) {
+    for (const auto& symbol : chain_symbols(order.request)) option(symbol, "working orders");
+    for (const auto& symbol : trigger_underlyings(order.request)) uses[symbol].insert("order triggers");
+  }
+  // A share order's stops and brackets watch its own stock.
+  for (const auto& order : snapshot.stock_orders)
+    if (order.open()) uses[order.request.symbol].insert("working orders");
+  for (const auto& alert : snapshot.alerts) {
+    if (!alert.armed && !alert.spec.repeat) continue;
+    const auto& condition = alert.spec.condition;
+    if (condition.scope == AlertScope::Underlying) uses[condition.symbol].insert("alerts");
+    if (condition.scope == AlertScope::Contract) option(condition.symbol, "alerts");
+    for (const auto& leg : condition.legs) option(leg.symbol, "alerts");
+  }
+  return uses;
+}
+
 void Desk::publish_trading() {
   if (!options_.paper_enabled) return;
   std::map<std::string, std::shared_ptr<const TradingView>, std::less<>> views;
   std::vector<AccountStatus> statuses;
+  const auto carried = [&](const std::string& symbol) {
+    const auto listed = [&](const std::vector<std::string>& list) { return std::find(list.begin(), list.end(), symbol) != list.end(); };
+    return listed(subscription_.underlyings) || listed(added_underlyings_);
+  };
   for (auto& account : accounts_) {
     std::shared_ptr<TradingView> view;
     if (account.session) {
@@ -1110,6 +1138,19 @@ void Desk::publish_trading() {
         view->breach = {};
         view->warnings = {{"WARNINGS_UNAVAILABLE", "warning", "aggregate", {},
             std::string("Risk warnings could not be computed for this account: ") + error.what(), {}, {}}};
+      }
+      // A run plays the underlyings its market holds; a server carries what it subscribed to.
+      if (!options_.replay && !account.archived) {
+        std::vector<RiskWarning> missing;
+        for (const auto& [symbol, uses] : underlyings_in_use(*view->snapshot)) {
+          if (carried(symbol)) continue;
+          std::string held;
+          for (const auto& use : uses) held += (held.empty() ? "" : ", ") + use;
+          missing.push_back({"UNDERLYING_NOT_CARRIED", "warning", symbol, {},
+              "The server does not carry " + symbol + ", so nothing updates this account's " + held +
+              " on it; start openportd with it in --symbols, or add it while it runs where the feed allows", {}, {}});
+        }
+        view->warnings.insert(view->warnings.begin(), missing.begin(), missing.end());
       }
       try {
         if (!account.archived && account.failure.empty()) sample_equity(account);
@@ -2379,6 +2420,13 @@ void Desk::set_dividends(std::vector<trading::Dividend> dividends) {
     record_input(nlohmann::json{{"kind", "dividends"}, {"dividends", dividends_}}.dump());
     publish_trading();
   }
+}
+void Desk::set_added_underlyings(std::vector<std::string> added) {
+  added_underlyings_ = std::move(added);
+  if (!accounts_.empty()) publish_trading();
+}
+bool Desk::playbook_watches(const std::string& account, const std::string& symbol) const {
+  return playbooks_ && playbooks_->watches(account, symbol);
 }
 void Desk::set_corporate_actions(std::vector<trading::CorporateAction> actions) {
   corporate_actions_ = std::move(actions);

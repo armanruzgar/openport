@@ -65,10 +65,16 @@ json scanner_metrics(const MetricsSource& source, const std::string& symbol,
 }
 }
 
-json series_status_json(const MetricsSource& source) {
+json series_status_json(const MetricsSource& source, bool paths) {
   if (!source.series()) return {{"enabled", false}, {"directory", nullptr}, {"rows_today", 0}, {"last_write", nullptr}, {"last_error", nullptr}};
-  const auto state = source.series()->status(source.wall_time());
-  return {{"enabled", true}, {"directory", state.directory}, {"rows_today", state.rows_today},
+  auto state = source.series()->status(source.wall_time());
+  // An error can name its file in full; without paths it names it within the directory.
+  if (!paths && std::filesystem::path(state.directory).is_absolute()) {
+    auto& error = state.last_error;
+    for (auto at = error.find(state.directory); at != std::string::npos; at = error.find(state.directory, at))
+      error.erase(at, state.directory.size() + (error.compare(at + state.directory.size(), 1, "/") == 0 ? 1 : 0));
+  }
+  return {{"enabled", true}, {"directory", paths ? json(state.directory) : json(nullptr)}, {"rows_today", state.rows_today},
           {"last_write", state.last_write > 0 ? json(md::format_timestamp(state.last_write)) : json(nullptr)},
           {"last_error", state.last_error.empty() ? json(nullptr) : json(state.last_error)}};
 }

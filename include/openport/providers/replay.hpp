@@ -67,6 +67,9 @@ class ReplayProvider final : public md::Provider {
   /// Interrupt a step at a complete, synchronized batch boundary.
   void abort();
   void wait_paused();
+  /// Ends playback at its next batch, even one it re-executes or steps to, without
+  /// waiting for it: stop() still joins. Any thread may call it.
+  void cancel();
   /// Paced asynchronous playback; optional speed and target validate before mutation.
   void play_until(md::Timestamp target, std::optional<int> speed = {});
   [[nodiscard]] md::Timestamp pause_at() const noexcept { return pause_at_.load(); }

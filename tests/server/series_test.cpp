@@ -35,11 +35,12 @@ class SeriesSource final : public server::MetricsSource {
   std::shared_ptr<const analytics::UnderlyingMetrics> metrics(const std::string& symbol) const override { return symbol == snapshot->symbol ? snapshot : nullptr; }
   server::EngineStatus status() const override { return state; }
   md::Timestamp wall_time() const override { return ny(17, 0); }
-  const server::SeriesStore* series() const override { return &store; }
+  const server::SeriesStore* series() const override { return disk ? disk : &store; }
   const server::CandleStore* candles() const override { return &bars; }
   std::shared_ptr<const analytics::UnderlyingMetrics> snapshot;
   server::EngineStatus state;
   server::SeriesStore store;
+  const server::SeriesStore* disk = nullptr;  ///< Used instead of `store` when set.
   server::CandleStore bars;
   std::vector<std::string> subscribed;
 };
@@ -511,6 +512,23 @@ TEST(SeriesApi, DailyProvenanceStatusAndVolatilityRefreshWithSameSnapshot) {
   EXPECT_EQ(response["series"]["enabled"], true);
   EXPECT_EQ(response["series"]["rows_today"], 1);
   EXPECT_EQ(response["series"]["last_error"], "disk full");
+}
+TEST(SeriesApi, StatusNamesTheDirectoryOnlyToCallersWhoMaySeeServerPaths) {
+  test::RecordingFile temp;
+  const auto directory = temp.directory / "series";
+  server::SeriesStore store(directory);
+  store.report_error("series: cannot write " + (directory / "SPX-2026-09.csv").string() + "; kept " + directory.string());
+  SeriesSource source;
+  source.disk = &store;
+  server::ApiRequest request{"GET", "/api/status"};
+  const auto hidden = server::handle_api(request, source).body;
+  EXPECT_EQ(hidden.find(temp.directory.string()), std::string::npos) << hidden;
+  EXPECT_TRUE(json::parse(hidden)["series"]["directory"].is_null());
+  EXPECT_EQ(json::parse(hidden)["series"]["last_error"], "series: cannot write SPX-2026-09.csv; kept ");
+  request.access.server_paths = true;
+  const auto shown = json::parse(server::handle_api(request, source).body)["series"];
+  EXPECT_EQ(shown["directory"], directory.string());
+  EXPECT_NE(shown["last_error"].get<std::string>().find(directory.string()), std::string::npos);
 }
 TEST(SeriesApi, BoundsTheNumberOfMinuteRows) {
   SeriesSource source;

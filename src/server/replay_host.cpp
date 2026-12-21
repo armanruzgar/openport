@@ -625,6 +625,10 @@ class ReplayHost::History {
     std::error_code ec;
     return std::filesystem::is_regular_file(path, ec) ? path : std::filesystem::path{};
   }
+  /// The run a restart is preparing, or empty. Its journal is still being written, so
+  /// listings leave it out until it plays. handoff_mutex_ protects it.
+  const std::string& preparing() const { return preparing_; }
+  void prepare(std::string id) { preparing_ = std::move(id); }
   /// Removes what create and a run that failed to start left, so it lists no entry.
   void discard(const std::string& id) const {
     if (!writable_) return;
@@ -667,6 +671,7 @@ class ReplayHost::History {
     for (const auto& listed : files) {
       const auto& file = listed.second;
       const auto id = file.stem().string();
+      if (id == preparing_) continue;
       const bool current = active && active->id == id;
       if (current && !active->provider->finished()) continue;
       json item{{"id", id}, {"file", id}, {"demo", false}, {"result", "open"}, {"pnl", nullptr}};
@@ -1013,6 +1018,7 @@ class ReplayHost::History {
   mutable std::uint64_t scans_ = 0;
   std::filesystem::path directory_;
   bool writable_;
+  std::string preparing_;
   std::string verifying_;  // handoff_mutex_ protects verification and sidecar writes
   json verification_;
 };
@@ -1045,7 +1051,7 @@ ReplayHost::ReplayHost(Options options)
   }
   worker_ = std::thread([this] { work(); });
 }
-ReplayHost::~ReplayHost() {
+std::deque<ReplayHost::Job> ReplayHost::close_jobs() {
   std::deque<Job> left;
   {
     const std::lock_guard lock(jobs_mutex_);
@@ -1053,6 +1059,12 @@ ReplayHost::~ReplayHost() {
     left.swap(jobs_);
   }
   jobs_ready_.notify_all();
+  const std::lock_guard lock(mutex_);
+  if (starting_) starting_->provider->cancel();
+  return left;
+}
+ReplayHost::~ReplayHost() {
+  auto left = close_jobs();
   if (worker_.joinable()) worker_.join();
   for (auto& job : left) job.complete(api_error(503, "ENGINE_STOPPING", "The replay host is stopping"));
   try { stop(); }
@@ -1136,14 +1148,7 @@ void ReplayHost::set_dividends(std::vector<trading::Dividend> dividends) {
 }
 
 void ReplayHost::stop() {
-  std::deque<Job> refused;
-  {
-    const std::lock_guard lock(jobs_mutex_);
-    closing_ = true;
-    refused.swap(jobs_);
-  }
-  jobs_ready_.notify_all();
-  for (auto& job : refused) job.complete(api_error(503, "ENGINE_STOPPING", "The replay host is stopping"));
+  for (auto& job : close_jobs()) job.complete(api_error(503, "ENGINE_STOPPING", "The replay host is stopping"));
   if (const auto session = current()) session->provider->abort();
   const std::lock_guard control_lock(control_mutex_);
   stop_verifier();
@@ -1303,6 +1308,10 @@ void ReplayHost::history(const ApiRequest& request, const ApiCompletion& complet
       return;
     }
     const std::lock_guard handoff(handoff_mutex_);
+    if (!id.empty() && id == history_->preparing()) {
+      complete(api_error(409, "REPLAY_RUNNING", "This run is still being prepared by a restart"));
+      return;
+    }
     if (history_->journal(id).empty()) return unknown();
     if (session && session->id == id) history_->finish(*session);
     const auto suffix = slash == std::string_view::npos ? std::string_view{} : route.substr(slash);
@@ -1430,7 +1439,12 @@ void ReplayHost::resume(const std::string& id, int speed, bool paused, const Api
     }
   }};
   std::string created;
-  Restore cleanup{[&] { if (!created.empty()) history_->discard(created); }};
+  Restore cleanup{[&] {
+    if (created.empty()) return;
+    const std::lock_guard handoff(handoff_mutex_);
+    history_->discard(created);
+    history_->prepare({});
+  }};
   try {
     if (const auto running = current(); !restart && running && running->id == id) {
       if (!running->provider->finished()) complete(api_error(409, "REPLAY_RUNNING", "This run is already playing"));
@@ -1519,7 +1533,7 @@ void ReplayHost::resume(const std::string& id, int speed, bool paused, const Api
       if (!day) return refuse("The run's scenario is no longer listed");
       if (restart && !day->builtin) {
         try { source_scenario = providers::read_scenario(day->source_file); }
-        catch (const std::exception& error) { return refuse(error.what()); }
+        catch (const std::exception& error) { return refuse(without_directory(error.what(), day->source_file)); }
         day = &*source_scenario;
       }
       date = input.at("date").get<md::Date>();
@@ -1670,7 +1684,10 @@ void ReplayHost::resume(const std::string& id, int speed, bool paused, const Api
     if (restart) {
       if (target > session->provider->end_time()) throw std::invalid_argument("Restart at exceeds the recording's end");
       created = session->id;
+      history_->prepare(created);
       engine.paper_journal = history_->create(*session, engine.paper);
+      // Re-executing a long day takes seconds: listings and reads answer meanwhile.
+      handoff.unlock();
       if (!sandbox) {
         trading::FileJournal::Options journal_options;
         journal_options.sync_policy = trading::FileJournal::SyncPolicy::Batched;
@@ -1701,10 +1718,26 @@ void ReplayHost::resume(const std::string& id, int speed, bool paused, const Api
     engine.clock = [provider] { return provider->time(); };
     const auto& header = provider->header();
     session->engine = std::make_unique<Engine>(*provider, md::Subscription{header.subscription.underlyings, 0, 0.0}, engine);
-    session->engine->start();
     // The new journal already holds the verified prefix. Re-execute it completely
     // before handing over; a mismatch discards only the new run, never its source.
-    if (restart) session->provider->wait_paused();
+    // A shutdown ends it part way (close_jobs) and discards it too.
+    struct Preparing {
+      ReplayHost& host;
+      void set(std::shared_ptr<Session> value) { const std::lock_guard held(host.mutex_); host.starting_ = std::move(value); }
+      ~Preparing() { set({}); }
+    } preparing{*this};
+    if (restart) preparing.set(session);
+    session->engine->start();
+    if (restart) {
+      const auto closing = [&] { const std::lock_guard lock(jobs_mutex_); return closing_; };
+      if (!closing()) session->provider->wait_paused();
+      if (closing()) {
+        session->engine->stop();
+        complete(api_error(503, "ENGINE_STOPPING", "The replay host is stopping"));
+        return;
+      }
+      handoff.lock();
+    }
     if (!session->engine->status().trading.enabled) {
       // The journal is as it was: nothing appends until every recorded transaction matched.
       const auto reason = session->engine->status().trading.reason;
@@ -1719,7 +1752,10 @@ void ReplayHost::resume(const std::string& id, int speed, bool paused, const Api
       const std::lock_guard lock(mutex_);
       old = std::exchange(session_, session);
     }
-    if (restart) created.clear();
+    if (restart) {
+      created.clear();
+      history_->prepare({});
+    }
     if (old) {
       old->engine->stop();
       old->restarting = false;
@@ -1769,7 +1805,7 @@ void ReplayHost::packs(const ApiRequest& request, const ApiCompletion& complete)
     if (!pack.contains("version") || !pack.at("version").is_number_integer() || pack.at("version") != 1)
       throw std::invalid_argument("Scenario pack version must be 1");
     const auto directory = options_.engine.paper_journal.parent_path() / "scenario-packs";
-    auto scenario = providers::parse_scenario(pack.at("scenario").dump(), directory / "import.json");
+    auto scenario = providers::parse_scenario(pack.at("scenario").dump(), "scenario");  // named so in errors
     if (builtin_id(scenario.id))
       throw std::invalid_argument("Scenario id " + scenario.id + " is a built-in scenario; packs cannot replace built-ins, so use a new id");
     pack["seed"] = std::to_string(seed_field(pack.at("seed"), scenario));
@@ -1801,6 +1837,9 @@ void ReplayHost::packs(const ApiRequest& request, const ApiCompletion& complete)
     packs_[scenario.id] = pack.dump();
     if (existing == scenarios_.end()) scenarios_.push_back(std::move(scenario));
     complete(ok(pack, 201));
+  } catch (const std::filesystem::filesystem_error& error) {
+    // Its what() names absolute paths; the code's message is enough.
+    complete(api_error(400, "INVALID_REQUEST", "Cannot save scenario pack: " + error.code().message()));
   } catch (const std::exception& error) { complete(api_error(400, "INVALID_REQUEST", error.what())); }
 }
 
@@ -1817,10 +1856,12 @@ void ReplayHost::control(const ApiRequest& request, const ApiCompletion& complet
       // Whoever lists the demo may start it next: have the default day ready.
       if (options_.demo) demos_->prepare(default_scenario(scenarios_));
       const auto session = current();
-      complete(ok({{"write", options_.engine.write_mode}, {"directory", options_.recordings.string()}, {"recordings", recordings_json(options_.recordings)},
+      json listing{{"write", options_.engine.write_mode}, {"recordings", recordings_json(options_.recordings)},
                    {"demo", options_.demo ? demo_json(default_scenario(scenarios_)) : json(nullptr)},
                    {"demos", options_.demo ? demos_json(scenarios_) : json::array()},
-                   {"replay", session ? session->state() : json(nullptr)}, {"history", history_->list(session)}}));
+                   {"replay", session ? session->state() : json(nullptr)}, {"history", history_->list(session)}};
+      if (request.access.server_paths) listing["directory"] = options_.recordings.string();
+      complete(ok(listing));
     } else if (options_.engine.write_mode == "disabled") {
       complete(api_error(403, "WRITE_DISABLED", "Replay writes are disabled"));
     } else if (request.method == "POST") {

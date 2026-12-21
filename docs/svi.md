@@ -328,7 +328,8 @@ thread, and answers when it finishes; the fit runs outside the cache lock that
 surface, volatility and risk reads share, and is then cached beside the other fits.
 While one deferred fit for a snapshot is queued or running, another request for
 that snapshot that needs a fit gets 503 `FIT_BUSY` with `Retry-After: 2`, as does
-any such request when four fits are already queued. Cached answers return at once.
+any such request when four are already queued (pass-odds estimates take turns on the
+same worker). Cached answers return at once.
 
 **Pricing.** Undiscounted calls on the forward use Lewis's (2001) single integral
 C=F−√(FK)/π ∫₀^∞ Re[e^{iux}φ(u−i/2)]/(u²+¼) du with x=log(F/K), and the

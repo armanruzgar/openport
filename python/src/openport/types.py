@@ -571,10 +571,13 @@ class Account(AccountStorage, CashFlowHistory):
     payout: PayoutStatus | None
 
 
-class ReplayListing(TypedDict):
-    directory: str
+class _ReplayListing(TypedDict):
     recordings: list[JSON]
     replay: JSON | None
+
+
+class ReplayListing(_ReplayListing, total=False):
+    directory: str  # only for an admin token, or on an open loopback server
 
 
 class RunVerification(TypedDict, total=False):

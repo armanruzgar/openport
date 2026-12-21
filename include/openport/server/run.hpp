@@ -30,6 +30,10 @@ namespace openport::server {
 [[nodiscard]] std::shared_ptr<trading::Journal> resuming_journal(const trading::JournalRecovery& expected,
                                                                  std::shared_ptr<trading::Journal> file);
 
+/// `message`, naming `file` by its name alone wherever it gives an absolute path, so an
+/// error can be shown to callers who may not learn where the server keeps its files.
+[[nodiscard]] std::string without_directory(std::string message, const std::filesystem::path& file);
+
 struct VerificationInput {
   md::Timestamp first = 0, last = 0;
   /// Empty for recordings (continuous played span); scenario sessions otherwise.

@@ -289,7 +289,9 @@ count toward these calendar-day limits.
 returns `pass`, `fail`, `neither`, `median_days_to_pass`, `historical_days`, `seed`,
 `days`, `samples`, `block_days`, `history_basis`, `path_assumption` and `label`.
 Omit `playbook` for the account. Seed defaults to 81723 and is returned as a decimal
-string. Days must be 1–252 and samples 1–10,000. The Dashboard and Playbooks page
+string. Days must be 1–252 and samples 1–10,000. The simulation runs on the background
+worker that model fits use, never an HTTP thread; when four jobs are already queued there
+the answer is 503 `FIT_BUSY` with `Retry-After: 2`. The Dashboard and Playbooks page
 label the result **Estimate from past results, not a prediction**.
 
 The bootstrap draws circular blocks of three consecutive completed historical
@@ -593,7 +595,8 @@ need `replay` scope (or `admin`); reads follow the existing `read` token policy.
 API recording paths are confined to the configured recording directory, including
 symlink checks. Writes are disabled with paper trading or server writes disabled.
 Reports, journals and progress files live in `backtests/ID/` beside the main paper
-journal. The response's `directory` resolves its relative journal paths. Saved
+journal. The response's `directory` resolves its relative journal paths; only an
+admin token, or a loopback server that takes writes without one, is given it. Saved
 reports remain readable after restart; unfinished runs are marked `interrupted`
 and do not resume automatically. The terminal shows saved reports and progress
 without switching the active trading account. Listings include `bytes` (logical file

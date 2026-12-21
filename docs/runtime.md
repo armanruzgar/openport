@@ -5,13 +5,16 @@ construct a new instance. Engine startup failure stops the provider before its
 queue is destroyed. Server shutdown closes the listener and all HTTP/WebSocket
 sessions on their executors and drains cancellation handlers before joining.
 
-HTTP request reads have a 60-second deadline, including idle time between requests
-on a keep-alive connection. Once a request is fully read, that deadline is cleared
+A client has 10 seconds to send a whole request header: from its connection for the
+first request, from the header's first byte for a later one. The body then has a
+60-second deadline, as does idle time between requests on a keep-alive connection. At
+512 open HTTP connections a new one takes the place of the oldest that has not yet sent
+a header, or is closed when every one has. Once a request is fully read, that deadline is cleared
 while the engine prepares its response, including long replay operations. A
 response is written a piece at a time, each piece the client takes with a fresh
 60-second deadline, so a slow link receives a large file whole however long it
 takes, and a client that stops reading is cut off; a successful keep-alive response
-starts a new request read deadline. `WebServer` callers can override `read_timeout`
+starts a new idle deadline. `WebServer` callers can override `read_timeout`
 at construction without changing the response write deadline.
 
 The terminal's text files (HTML, scripts, styles, JSON, SVG) of 1 KiB or more go
@@ -947,7 +950,9 @@ adapter is disabled; no additional Docker packages are required.
 
 `GET /api/replay` lists recordings from `--record-dir` (default
 `~/.openport/recordings`), the scenario library (`demos`) and finished runs
-(`history`). A replay runs beside the live feed with its own engine, account and
+(`history`). It names the directory only to an admin token, or on a loopback address
+that takes writes without a token. The listing, scenario packs and history answer while
+a restarted run is still re-executing. A replay runs beside the live feed with its own engine, account and
 chart history. The terminal routes `/api/X` to `/api/replay/X` while showing it;
 “Back to live” returns to the live accounts, which keep running meanwhile.
 Recording entries and active replay state expose `imported`, false for older
@@ -1763,7 +1768,9 @@ long-running extended-hours subscriptions.
 
 Writes flush on each row. Storage errors do not stop the engine and appear in
 `/api/status.series` with `enabled`, `directory`, `rows_today`, `last_write` and
-`last_error`; Status displays them. `rows_today` counts unique minute rows on the
+`last_error`; Status displays them. `directory` is null, and `last_error` names files
+without it, for a caller who has no admin token, unless the server takes writes without
+a token on a loopback address. `rows_today` counts unique minute rows on the
 current New York date. `last_write` is the newest successfully stored market
 minute (also recovered from disk), not wall-clock file modification time. Failed
 minutes are not fabricated. The worker attempts a minute once; an offline

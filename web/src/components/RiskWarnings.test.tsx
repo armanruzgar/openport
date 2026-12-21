@@ -31,6 +31,13 @@ describe("risk warnings", () => {
     expect(html).toContain('role="status"')
     expect(html).not.toContain('role="alert"')
   })
+  it("names an underlying the server does not carry", () => {
+    const html = renderToStaticMarkup(<RiskWarnings warnings={[{ code: "UNDERLYING_NOT_CARRIED", severity: "warning", scope: "NVDA", symbol: null,
+      message: "The server does not carry NVDA, so nothing updates this account's order triggers on it", actual: null, limit: null }]} />)
+    expect(html).toContain("No market data")
+    expect(html).toContain("NVDA</span>")
+    expect(html).toContain('role="alert"')
+  })
   it("shows nothing without warnings, as from an older server", () => {
     expect(renderToStaticMarkup(<RiskWarnings warnings={[]} />)).toBe("")
     expect(renderToStaticMarkup(<RiskWarnings />)).toBe("")

@@ -995,6 +995,13 @@ int run(int argc, char** argv) {
   if (settings.paper_enabled && !trading_status.enabled && !trading_status.reason.empty())
     std::fprintf(stderr, "openportd: paper trading is off (%s): %s\n", settings.paper_journal.c_str(),
                  trading_status.reason.c_str());
+  // An underlying added while the last openportd ran is not carried again on its own.
+  // Whatever an account still has on one is named here, as in that account's warnings.
+  for (const auto& account : engine.status().accounts)
+    if (const auto view = engine.trading_view(account.id))
+      for (const auto& warning : view->warnings)
+        if (warning.code == "UNDERLYING_NOT_CARRIED")
+          std::fprintf(stderr, "openportd: account %s: %s\n", account.id.c_str(), warning.message.c_str());
   // Plan, cash, fee and fill flags seed only a new journal; one that exists keeps what it
   // recorded. Name each flag that asked for something else rather than run the account
   // the journal holds as if the flags had taken.
@@ -1079,6 +1086,10 @@ int run(int argc, char** argv) {
         server::handle_api_async(request, engine, std::move(complete));
       }, settings.allowed_origins, settings.write_token, settings.allowed_hosts, settings.tokens, settings.require_token, engine_options.sandboxes, settings.client_ip_header, token_file);
   web.set_event_stream(engine_options.event_stream);
+  std::vector<std::filesystem::path> directories{settings.paper_journal.parent_path(), paper_accounts,
+                                                 series_directory, engine_options.recordings, candle_options.directory};
+  if (const auto* home = std::getenv("HOME")) directories.emplace_back(home);
+  web.set_private_directories(directories);
   // Digests of per-playbook webhook secrets live beside the journal and playbooks.json.
   if (!settings.paper_journal.empty())
     web.set_signal_secrets(std::make_shared<server::SignalSecrets>(

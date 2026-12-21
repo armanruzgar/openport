@@ -248,6 +248,9 @@ inline constexpr std::size_t kMaxChain = 4;  ///< Orders in one request, its cha
 [[nodiscard]] std::vector<std::string> order_symbols(const OrderRequest& request);
 /// Every contract an order or any chained order trades.
 [[nodiscard]] std::vector<std::string> chain_symbols(const OrderRequest& request);
+/// Every other underlying the trigger of an order or of any chained order watches
+/// (Trigger::symbol). A bracket's exits watch only their own market.
+[[nodiscard]] std::vector<std::string> trigger_underlyings(const OrderRequest& request);
 enum class OrderRole { Normal, StopLoss, TakeProfit };
 /// The most change records an order keeps (replay driver 11 on): each is journaled
 /// with the whole order on every later change, so an unbounded history would grow the

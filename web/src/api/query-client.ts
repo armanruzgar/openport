@@ -1,4 +1,5 @@
 import { QueryClient } from "@tanstack/react-query"
+import { ApiError } from "./client"
 
 /** How long a market query is kept once nothing reads it. Market queries key on their
  * underlying's data version, which moves with the once-a-second tick, so a superseded
@@ -8,6 +9,13 @@ import { QueryClient } from "@tanstack/react-query"
 export const marketGcTime = 5_000
 /** The first key element of every query keyed on an underlying's data version. */
 export const marketQueryPrefixes = ["summary", "chain", "surface", "volatility", "candles", "watch-close", "probability", "exposure", "flow", "template"] as const
+
+/** Asks again while the server's one worker for estimates and model fits is full
+ * (FIT_BUSY, which clears in seconds); any other failure is shown at once. */
+export const retryBusy = {
+  retry: (failures: number, error: Error) => failures < 5 && error instanceof ApiError && error.code === "FIT_BUSY",
+  retryDelay: 2_000,
+}
 
 export function createQueryClient() {
   const client = new QueryClient({

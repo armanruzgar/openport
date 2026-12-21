@@ -2,6 +2,8 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <map>
@@ -23,8 +25,12 @@ inline constexpr std::size_t kWebSocketMessageMax = 4 * 1024;
 inline constexpr std::size_t kWebSocketSessionMax = 256;
 /// Named token-file secrets are at least this long.
 inline constexpr std::size_t kTokenSecretMin = 8;
-/// Open HTTP connections; more are closed on accept, so idle ones cannot exhaust descriptors.
+/// Open HTTP connections, so idle ones cannot exhaust descriptors. At the cap a new one
+/// takes the place of the oldest that has sent no request header, or is closed on accept.
 inline constexpr std::size_t kHttpSessionMax = 512;
+/// A connection sends a whole request header within this: from its accept for the first
+/// request, from the header's first byte for a later one.
+inline constexpr std::chrono::seconds kHttpHeaderTimeout{10};
 inline constexpr int kWebSocketRetrySeconds = 5;
 
 struct NamedToken {
@@ -47,13 +53,22 @@ class TokenFile {
   [[nodiscard]] ApiResponse reload();
   [[nodiscard]] bool valid(const NamedToken& token);
  private:
+  /// What tells one state of the file from another. A chmod alone moves `changed`, so a
+  /// file refused for its permissions loads as soon as they are put right.
+  struct Stamp {
+    std::uint64_t file = 0, size = 0, mode = 0;
+    std::int64_t written = 0, changed = 0;  ///< Nanoseconds.
+    bool operator==(const Stamp&) const = default;
+  };
   void refresh(bool force);  // mutex_ held
+  [[nodiscard]] Stamp stamp() const;
   std::filesystem::path path_;
   std::string legacy_token_;
   std::mutex mutex_;
   std::shared_ptr<const Snapshot> snapshot_;
-  std::optional<std::pair<std::filesystem::file_time_type, std::uintmax_t>> stamp_;
+  std::optional<Stamp> stamp_;  ///< The state last read, whether or not it loaded.
   std::string error_;
+  std::chrono::steady_clock::time_point retry_{};  ///< When an unchanged file that failed is read again.
 };
 
 struct WritePolicy {

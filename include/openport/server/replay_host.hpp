@@ -76,7 +76,13 @@ class ReplayHost {
   struct Session;
   class DemoRecordings;
   class History;
+  struct Job {
+    ApiRequest request;
+    ApiCompletion complete;
+  };
   void stop_session(bool shutdown = false);  // control_mutex_ held
+  /// Refuses further jobs, returning those queued, and ends a restart being prepared.
+  [[nodiscard]] std::deque<Job> close_jobs();
   void control(const ApiRequest& request, const ApiCompletion& complete);
   void resume(const std::string& id, int speed, bool paused, const ApiCompletion& complete,
               bool restart = false, const std::string& at = {}, const std::string& trade = {}, const std::string& actor = {});
@@ -96,14 +102,12 @@ class ReplayHost {
   std::unique_ptr<History> history_;
   std::mutex control_mutex_;  // serializes controls and history handoffs
   /// Held while a journal passes between running and history (a start, a stop, a
-  /// delete), so listings and archive reads never see one half written.
+  /// delete), so listings and archive reads never see one half written. A restart
+  /// re-executes its journal without it, its run hidden until it takes over.
   std::mutex handoff_mutex_;
   mutable std::mutex mutex_;
   std::shared_ptr<Session> session_;
-  struct Job {
-    ApiRequest request;
-    ApiCompletion complete;
-  };
+  std::shared_ptr<Session> starting_;  ///< mutex_; a restart re-executing its source's journal.
   std::mutex jobs_mutex_;
   std::condition_variable jobs_ready_;
   std::deque<Job> jobs_;  // jobs_mutex_

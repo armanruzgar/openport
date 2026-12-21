@@ -247,16 +247,26 @@ TokenFile::TokenFile(std::filesystem::path path, std::string legacy_token)
   refresh(true);
   if (!snapshot_) throw std::invalid_argument(error_);
 }
+TokenFile::Stamp TokenFile::stamp() const {
+  struct stat info {};
+  if (::lstat(path_.c_str(), &info) != 0) throw std::invalid_argument("Cannot stat token file");
+  const auto nanoseconds = [](const timespec& time) { return std::int64_t{time.tv_sec} * 1'000'000'000 + time.tv_nsec; };
+#ifdef __APPLE__
+  const auto written = nanoseconds(info.st_mtimespec), changed = nanoseconds(info.st_ctimespec);
+#else
+  const auto written = nanoseconds(info.st_mtim), changed = nanoseconds(info.st_ctim);
+#endif
+  return {static_cast<std::uint64_t>(info.st_ino), static_cast<std::uint64_t>(info.st_size), static_cast<std::uint64_t>(info.st_mode), written, changed};
+}
 void TokenFile::refresh(bool force) {
   try {
-    std::error_code ec;
-    const auto time = std::filesystem::last_write_time(path_, ec);
-    if (ec) throw std::invalid_argument("Cannot stat token file");
-    const auto size = std::filesystem::file_size(path_, ec);
-    if (ec) throw std::invalid_argument("Cannot stat token file");
-    const auto stamp = std::make_pair(time, size);
-    if (!force && stamp_ == stamp) return;
-    stamp_ = stamp;
+    const auto found = stamp();
+    // Every request comes here: an unchanged file is not read again, and one that failed
+    // (perhaps for a passing reason, such as no free descriptor) only every few seconds.
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && stamp_ == found && (error_.empty() || now < retry_)) return;
+    stamp_ = found;
+    retry_ = now + std::chrono::seconds(5);
     // Named tokens carry admin and trade scopes: as with --notify-config, only a regular
     // file that no one but its owner, the user openportd runs as, can read or write.
     const int fd = ::open(path_.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
@@ -276,10 +286,7 @@ void TokenFile::refresh(bool force) {
     auto tokens = parse_token_file(text, bool(snapshot_));
     for (const auto& token : tokens)
       if (token.secret == legacy_token_) throw std::invalid_argument("Named and legacy tokens must have different secrets");
-    const auto after_time = std::filesystem::last_write_time(path_, ec);
-    if (ec || after_time != time) throw std::invalid_argument("Token file changed while reading; retry reload");
-    const auto after_size = std::filesystem::file_size(path_, ec);
-    if (ec || after_size != size) throw std::invalid_argument("Token file changed while reading; retry reload");
+    if (stamp() != found) throw std::invalid_argument("Token file changed while reading; retry reload");
     snapshot_ = std::make_shared<const Snapshot>(Snapshot{std::move(tokens), md::format_timestamp(md::now())});
     error_.clear();
   } catch (const std::invalid_argument& error) {
@@ -488,7 +495,8 @@ std::optional<ApiResponse> check_api_write(const ApiRequest& request, const Writ
   if (path.starts_with("/playbooks/") && path.ends_with("/signal-secret") &&
       (replay || !has("admin") || (request.authorization.empty() && !open_writes(policy))))
     return api_error(403, "SCOPE_REQUIRED", "Signal secrets require admin scope");
-  if (access) *access = {has("admin") && !request.authorization.empty(), sandbox};
+  const bool admin = has("admin") && !request.authorization.empty();
+  if (access) *access = {admin, sandbox, admin || open_writes(policy)};
   if (actor) *actor = name;
   const bool sandbox_account = !sandbox.empty() || (has("admin") && !request.authorization.empty() &&
       policy.sandboxes && policy.sandboxes->active(account, true));
@@ -893,6 +901,43 @@ struct Shared {
   /// Open HTTP connections, idle ones included; each holds a descriptor until read_timeout.
   std::atomic<std::size_t> http_sessions{0};
   std::size_t http_session_max = kHttpSessionMax;
+  std::chrono::steady_clock::duration header_timeout = kHttpHeaderTimeout;
+  /// Connections that have sent no whole request header yet, by the order they came in.
+  std::mutex silent_mutex;
+  std::map<std::uint64_t, std::weak_ptr<Session>> silent;
+  std::uint64_t accepted = 0;
+  /// WebServer::set_private_directories' as JSON prints them, longest first, each ending in '/'.
+  std::vector<std::string> private_directories;
+
+  /// `text` with those directories cut from the paths it quotes.
+  std::string without_directories(std::string text) const {
+    for (const auto& directory : private_directories)
+      for (auto at = text.find(directory); at != std::string::npos; at = text.find(directory, at)) text.erase(at, directory.size());
+    return text;
+  }
+
+  std::uint64_t add_silent(const std::shared_ptr<Session>& session) {
+    const std::lock_guard lock(silent_mutex);
+    silent.emplace(++accepted, session);
+    return accepted;
+  }
+  void remove_silent(std::uint64_t number) {
+    const std::lock_guard lock(silent_mutex);
+    silent.erase(number);
+  }
+  /// Closes the oldest silent connection; false when every one has sent a header.
+  bool close_oldest_silent() {
+    std::shared_ptr<Session> oldest;
+    {
+      const std::lock_guard lock(silent_mutex);
+      while (!oldest && !silent.empty()) {
+        oldest = silent.begin()->second.lock();
+        silent.erase(silent.begin());
+      }
+    }
+    if (oldest) (void)oldest->stop();
+    return oldest != nullptr;
+  }
   /// Each static file's gzip encoding, kept while the file keeps its size and time.
   struct Gzipped {
     std::filesystem::file_time_type time;
@@ -906,10 +951,14 @@ struct Shared {
 class HttpSession : public Session, public std::enable_shared_from_this<HttpSession> {
  public:
   HttpSession(tcp::socket&& socket, Shared& shared) : stream_(std::move(socket)), shared_(shared) { ++shared_.http_sessions; }
-  ~HttpSession() override { --shared_.http_sessions; }
+  ~HttpSession() override {
+    shared_.remove_silent(number_);
+    --shared_.http_sessions;
+  }
 
   void run() {
     if (!shared_.sessions.add(shared_from_this())) return;
+    number_ = shared_.add_silent(shared_from_this());
     asio::dispatch(stream_.get_executor(),
                    beast::bind_front_handler(&HttpSession::read, shared_from_this()));
   }
@@ -932,13 +981,25 @@ class HttpSession : public Session, public std::enable_shared_from_this<HttpSess
   }
 
  private:
+  /// Waits for a kept-alive connection's next request, for up to read_timeout: only once
+  /// it begins is its header due.
+  void next() {
+    if (stopped_ || buffer_.size() > 0) return read();
+    stream_.expires_after(shared_.read_timeout);
+    stream_.async_read_some(buffer_.prepare(4096), [self = shared_from_this()](beast::error_code ec, std::size_t bytes) {
+      if (ec) return self->close();
+      self->buffer_.commit(bytes);
+      self->read();
+    });
+  }
+
   void read() {
     if (stopped_) return;
     parser_.emplace();
     // The header is checked against the larger limit; on_header narrows it by route.
     body_limit_ = kBodyLimit;
     parser_->body_limit(kImportBodyLimit);
-    stream_.expires_after(shared_.read_timeout);
+    stream_.expires_after(std::min(shared_.header_timeout, shared_.read_timeout));
     http::async_read_header(stream_, buffer_, *parser_,
                             beast::bind_front_handler(&HttpSession::on_header, shared_from_this()));
   }
@@ -952,6 +1013,8 @@ class HttpSession : public Session, public std::enable_shared_from_this<HttpSess
 
   void on_header(beast::error_code ec, std::size_t bytes) {
     if (stopped_ || ec) return on_read(ec, bytes);
+    shared_.remove_silent(number_);
+    stream_.expires_after(shared_.read_timeout);
     const auto& header = parser_->get();
     if (portfolio_import(header)) {
       // Only a request this server would take may send that much: anyone else is
@@ -1219,7 +1282,8 @@ class HttpSession : public Session, public std::enable_shared_from_this<HttpSess
     // The gate severs late engine completions during stop. No executor or socket
     // may outlive the server's io_context, even when a command is still queued.
     auto deliver = [gate = completion_gate_, life = shared_.life, version = request.version(), keep_alive = request.keep_alive(), head,
-                     token_file = shared_.write_policy.token_file, status = api.target == "/api/status"](ApiResponse response) {
+                     token_file = shared_.write_policy.token_file, status = api.target == "/api/status",
+                     paths = api.access.server_paths](ApiResponse response) {
       if (status && token_file && response.status == 200) {
         const auto loaded = token_file->snapshot();
         auto body = nlohmann::json::parse(response.body);
@@ -1232,6 +1296,7 @@ class HttpSession : public Session, public std::enable_shared_from_this<HttpSess
       const auto self = gate->session.lock();
       if (!self) return;
       gate->session.reset();
+      if (!paths) response.body = self->shared_.without_directories(std::move(response.body));
       asio::post(self->stream_.get_executor(), [self, response = std::move(response), version, keep_alive, head]() mutable {
         self->awaiting_.reset();
         self->stop_watching();
@@ -1386,7 +1451,7 @@ class HttpSession : public Session, public std::enable_shared_from_this<HttpSess
       if (!self->outgoing_->is_done()) return self->write_some(keep_alive);
       self->outgoing_.reset();
       if (!keep_alive) return self->close();
-      self->read();
+      self->next();
     });
   }
 
@@ -1429,6 +1494,7 @@ class HttpSession : public Session, public std::enable_shared_from_this<HttpSess
   std::optional<http::request_parser<http::string_body>> parser_;
   std::optional<http::message_generator> outgoing_;  ///< the response being written
   std::uint64_t body_limit_ = kBodyLimit;
+  std::uint64_t number_ = 0;  ///< Its place in Shared::silent until it sends a header.
   Shared& shared_;
   bool stopped_ = false;
 };
@@ -1473,8 +1539,9 @@ class Listener : public std::enable_shared_from_this<Listener> {
       retry_.async_wait([self = shared_from_this()](beast::error_code) { if (self->acceptor_.is_open()) self->accept(); });
       return;
     }
-    // Beyond the cap a connection is closed at once rather than held idle.
-    if (shared_.http_sessions.load() >= shared_.http_session_max) {
+    // Beyond the cap a connection takes the place of the oldest that has sent no request,
+    // so silent ones cannot keep others out, or is closed at once rather than held idle.
+    if (shared_.http_sessions.load() >= shared_.http_session_max && !shared_.close_oldest_silent()) {
       beast::error_code ignored;
       socket.close(ignored);
     } else {
@@ -1602,6 +1669,8 @@ void WebServer::stop() {
 }
 
 void WebServer::broadcast(std::string message) {
+  // One update serves every reader, so it shows paths only where all of them may see them.
+  if (!open_writes(impl_->shared.write_policy)) message = impl_->shared.without_directories(std::move(message));
   impl_->shared.hub.broadcast(std::make_shared<const std::string>(std::move(message)));
 }
 void WebServer::set_signal_secrets(std::shared_ptr<SignalSecrets> secrets) {
@@ -1613,7 +1682,22 @@ void WebServer::set_event_stream(std::shared_ptr<Notifications> events) {
   impl_->shared.events = std::move(events);
 }
 
+void WebServer::set_private_directories(const std::vector<std::filesystem::path>& directories) {
+  auto& listed = impl_->shared.private_directories;
+  for (const auto& directory : directories) {
+    if (directory.empty()) continue;
+    std::error_code ec;
+    for (const auto& path : {directory, std::filesystem::absolute(directory, ec).lexically_normal()}) {
+      auto text = nlohmann::json(path.string()).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+      text = text.substr(1, text.size() - 2);
+      if (!text.ends_with('/')) text += '/';
+      if (path.is_absolute() && text.size() > 1 && std::find(listed.begin(), listed.end(), text) == listed.end()) listed.push_back(text);
+    }
+  }
+  std::sort(listed.begin(), listed.end(), [](const auto& a, const auto& b) { return a.size() > b.size(); });
+}
 void WebServer::set_http_session_limit(std::size_t limit) { impl_->shared.http_session_max = limit; }
+void WebServer::set_http_header_timeout(std::chrono::steady_clock::duration timeout) { impl_->shared.header_timeout = timeout; }
 void WebServer::set_websocket_session_limit(std::size_t limit) { impl_->shared.slots.set_limit(limit); }
 
 unsigned short WebServer::port() const noexcept {

@@ -14,6 +14,9 @@ namespace openport::server {
 struct ApiAccess {
   bool admin = false;
   std::string sandbox;
+  /// Whether responses may say where the server keeps its files: an admin token, or
+  /// anyone on an open loopback bind. A public reader is not told.
+  bool server_paths = false;
 };
 
 struct ApiRequest {

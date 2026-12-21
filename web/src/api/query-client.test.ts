@@ -1,6 +1,7 @@
 import { QueryObserver } from "@tanstack/react-query"
 import { describe, expect, it } from "vitest"
-import { createQueryClient, marketGcTime } from "./query-client"
+import { ApiError } from "./client"
+import { createQueryClient, marketGcTime, retryBusy } from "./query-client"
 
 describe("the terminal's query client", () => {
   it("lets a superseded market version go seconds after its observer moves on", () => {
@@ -24,5 +25,12 @@ describe("the terminal's query client", () => {
     // Queries that choose their own keep it.
     expect(client.defaultQueryOptions({ queryKey: ["trading", 0, "portfolio", "7"], gcTime: 60_000 }).gcTime).toBe(60_000)
     expect(client.defaultQueryOptions({ queryKey: ["plans"] }).staleTime).toBe(Infinity)
+  })
+  it("asks a busy estimate worker again a few times, and shows any other failure at once", () => {
+    const busy = new ApiError(503, "The server is busy with other estimates; retry shortly", "FIT_BUSY")
+    expect(retryBusy.retry(0, busy)).toBe(true)
+    expect(retryBusy.retry(5, busy)).toBe(false)
+    expect(retryBusy.retry(0, new ApiError(422, "Need ten days", "PASS_ODDS_UNAVAILABLE"))).toBe(false)
+    expect(retryBusy.retry(0, new Error("offline"))).toBe(false)
   })
 })

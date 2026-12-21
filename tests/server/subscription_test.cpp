@@ -246,6 +246,152 @@ TEST(UnderlyingSubscription, AnUnderlyingAnAccountWatchesIsNotRemoved) {
   engine.stop();
 }
 
+/// Publishes one SPXW put and spot at 10:00, so orders on it are accepted.
+constexpr const char* kPut = "SPXW  260924P05000000";
+void quote_put(ListedProvider& provider, md::Timestamp time) {
+  auto& sink = *provider.sink;
+  sink.publish(md::ContractDefinition{0, *md::parse_osi(kPut)});
+  sink.publish(md::UnderlyingQuote{"SPX", time, 5000, 5000, 5000});
+  sink.publish(md::OptionQuote{0, time, 8.0, 8.1, 20, 20});
+  sink.publish(md::SnapshotComplete{"SPX", time});
+}
+server::TradingCommand resting(std::string client) {
+  server::TradingCommand command;
+  command.kind = server::TradingCommand::Kind::Submit;
+  command.order.client_order_id = std::move(client);
+  command.order.symbol = kPut;
+  command.order.quantity = 1;
+  command.order.limit_price = trading::Money::parse("8.00");
+  return command;
+}
+trading::Trigger watching(std::string symbol) {
+  trading::Trigger trigger{trading::TriggerSource::Underlying, trading::TriggerDirection::AtOrAbove, trading::Money::parse("250")};
+  trigger.symbol = std::move(symbol);
+  return trigger;
+}
+server::Engine::Options paper_at_ten(const test::RecordingFile& file) {
+  server::Engine::Options options;
+  options.paper_journal = file.directory / "paper.jsonl";
+  options.paper.limits.aggregate = options.paper.limits.per_underlying = {1e9, 1e9};
+  options.clock = [] { return md::new_york_to_utc({2026, 9, 22}, 10, 0); };
+  return options;
+}
+std::vector<std::string> uncarried(const server::Engine& engine) {
+  std::vector<std::string> out;
+  for (const auto& warning : engine.trading_view()->warnings)
+    if (warning.code == "UNDERLYING_NOT_CARRIED") out.push_back(warning.scope + ": " + warning.message);
+  return out;
+}
+
+TEST(UnderlyingSubscription, AnUnderlyingOnlyAnOrdersTriggerWatchesIsNotRemoved) {
+  test::RecordingFile file;
+  ListedProvider provider;
+  const auto options = paper_at_ten(file);
+  server::Engine engine(provider, {{"SPX"}}, options);
+  engine.start();
+  quote_put(provider, options.clock());
+  engine.synchronize().get();
+  ASSERT_EQ(change(engine, "NVDA", true).status, 201);
+  const auto refused_while = [&](const server::TradingCommand& order, const char* where) {
+    const auto placed = trade(engine, order);
+    ASSERT_TRUE(placed.decision.ok()) << where << ": " << placed.decision.message << " " << placed.error_code;
+    ASSERT_TRUE(placed.order_id) << where;
+    const auto refused = change(engine, "NVDA", false);
+    EXPECT_EQ(refused.status, 409) << where;
+    EXPECT_EQ(refused.code, "UNDERLYING_IN_USE") << where;
+    EXPECT_NE(refused.message.find("main"), std::string::npos) << refused.message;
+    server::TradingCommand cancel;
+    cancel.kind = server::TradingCommand::Kind::Cancel;
+    cancel.order_id = *placed.order_id;
+    ASSERT_TRUE(trade(engine, cancel).decision.ok()) << where;
+  };
+  auto own = resting("own");
+  own.order.trigger = watching("NVDA");
+  refused_while(own, "the order's own trigger");
+  auto chained = resting("chained");
+  auto follow = resting("follow").order;
+  follow.trigger = watching("NVDA");
+  chained.order.then = {follow};
+  refused_while(chained, "a follow-up order's trigger");
+  EXPECT_EQ(change(engine, "NVDA", false).status, 200);
+  engine.stop();
+}
+
+TEST(UnderlyingSubscription, AnUnderlyingARunningPlaybookReadsIsNotRemoved) {
+  test::RecordingFile file;
+  ListedProvider provider;
+  server::Engine engine(provider, {{"SPX"}}, paper_at_ten(file));
+  engine.start();
+  ASSERT_EQ(change(engine, "NVDA", true).status, 201);
+  ASSERT_EQ(change(engine, "VIX", true).status, 201);
+  const auto playbook = [&](const json& body) {
+    server::TradingCommand command;
+    command.kind = server::TradingCommand::Kind::Playbook;
+    command.note = body.dump();
+    const auto reply = trade(engine, command);
+    EXPECT_TRUE(reply.decision.ok()) << reply.decision.message << " " << reply.error_code;
+  };
+  playbook({{"action", "create"}, {"definition", {{"id", "morning"}, {"name", "Morning spread"}, {"description", ""},
+      {"underlyings", {"NVDA"}}, {"window", {{"start", "09:30"}, {"end", "11:00"}, {"weekdays", {1, 2, 3, 4, 5}}}},
+      {"conditions", {{"vix", {{"min", 10}, {"max", 30}}}}},
+      {"structure", {{"template", {{"kind", "vertical"}, {"type", "put"}, {"direction", "credit"},
+                                   {"target", {{"mode", "delta"}, {"value", 15}}}, {"width", 5}}}, {"expiry", {{"min", 0}, {"max", 60}}}}},
+      {"sizing", {{"units", 1}}}, {"management", {{"close_by", "11:30"}, {"take_profit_percent", 50}}},
+      {"guardrails", {{"max_entries_per_day", 1}, {"cooldown_minutes", 30}}}}}});
+  // One that is off reads nothing.
+  EXPECT_EQ(change(engine, "NVDA", false).status, 200);
+  ASSERT_EQ(change(engine, "NVDA", true).status, 201);
+  playbook({{"action", "mode"}, {"id", "morning"}, {"mode", "stage"}});
+  EXPECT_EQ(change(engine, "NVDA", false).code, "UNDERLYING_IN_USE");
+  EXPECT_EQ(change(engine, "VIX", false).code, "UNDERLYING_IN_USE");
+  playbook({{"action", "mode"}, {"id", "morning"}, {"mode", "off"}});
+  EXPECT_EQ(change(engine, "NVDA", false).status, 200);
+  EXPECT_EQ(change(engine, "VIX", false).status, 200);
+  engine.stop();
+}
+
+TEST(UnderlyingSubscription, ARestartWarnsOfWhatAnAccountHasOnUnderlyingsItNoLongerCarries) {
+  test::RecordingFile file;
+  const auto options = paper_at_ten(file);
+  {
+    ListedProvider provider;
+    server::Engine engine(provider, {{"SPX"}}, options);
+    engine.start();
+    quote_put(provider, options.clock());
+    engine.synchronize().get();
+    ASSERT_EQ(change(engine, "NVDA", true).status, 201);
+    ASSERT_EQ(change(engine, "TSLA", true).status, 201);
+    auto order = resting("held");
+    order.order.trigger = watching("NVDA");
+    ASSERT_TRUE(trade(engine, order).decision.ok());
+    server::TradingCommand watch;
+    watch.kind = server::TradingCommand::Kind::CreateAlert;
+    watch.alert.condition = {trading::AlertScope::Underlying, "price", "TSLA", {}, trading::TriggerDirection::AtOrAbove, trading::Money::parse("250")};
+    ASSERT_TRUE(trade(engine, watch).decision.ok());
+    EXPECT_TRUE(uncarried(engine).empty());
+    engine.stop();
+  }
+  ListedProvider provider;
+  server::Engine engine(provider, {{"SPX"}}, options);
+  engine.start();
+  // Said at once, before the feed's first event, and nothing is subscribed on its own.
+  auto warned = uncarried(engine);
+  ASSERT_EQ(warned.size(), 2U);
+  EXPECT_NE(warned[0].find("NVDA: The server does not carry NVDA"), std::string::npos) << warned[0];
+  EXPECT_NE(warned[0].find("order triggers"), std::string::npos) << warned[0];
+  EXPECT_NE(warned[1].find("TSLA: The server does not carry TSLA"), std::string::npos) << warned[1];
+  EXPECT_NE(warned[1].find("alerts"), std::string::npos) << warned[1];
+  EXPECT_EQ(provider.list(), std::vector<std::string>{"SPX"});
+  const auto account = json::parse(server::handle_api({"GET", "/api/account"}, engine).body);
+  EXPECT_EQ(account.at("warnings").at(0).at("code").get<std::string>(), "UNDERLYING_NOT_CARRIED");
+  // Carrying one again clears its warning.
+  ASSERT_EQ(change(engine, "NVDA", true).status, 201);
+  warned = uncarried(engine);
+  ASSERT_EQ(warned.size(), 1U);
+  EXPECT_NE(warned[0].find("TSLA"), std::string::npos) << warned[0];
+  engine.stop();
+}
+
 TEST(UnderlyingSubscription, ARecordingKeepsTheUnderlyingsItStartedWith) {
   test::RecordingFile file;
   ListedProvider provider;

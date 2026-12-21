@@ -8,7 +8,8 @@ namespace openport::server {
 std::optional<ApiResponse> unknown_symbol_error(const MetricsSource& source, const std::string& symbol);
 ApiResponse series_response(const MetricsSource& source, const std::string& symbol,
                             const std::map<std::string, std::string>& query);
-nlohmann::json series_status_json(const MetricsSource& source);
+/// `paths`: whether to say where the series are kept (ApiAccess::server_paths).
+nlohmann::json series_status_json(const MetricsSource& source, bool paths);
 ApiResponse volatility_scanner_response(const MetricsSource& source);
 nlohmann::json surface_snapshot_json(const SurfaceSnapshot& snapshot);
 ApiResponse surface_history_response(const MetricsSource& source, const std::string& symbol,

@@ -55,6 +55,11 @@ void append_chain_symbols(const OrderRequest& request, std::vector<std::string>&
   for (const auto& next : request.then) append_chain_symbols(next, symbols);
   for (const auto& other : request.oco) append_chain_symbols(other, symbols);
 }
+void append_trigger_underlyings(const OrderRequest& request, std::vector<std::string>& symbols) {
+  if (request.trigger && !request.trigger->symbol.empty()) symbols.push_back(request.trigger->symbol);
+  for (const auto& next : request.then) append_trigger_underlyings(next, symbols);
+  for (const auto& other : request.oco) append_trigger_underlyings(other, symbols);
+}
 }  // namespace
 std::vector<std::string> order_symbols(const OrderRequest& request) {
   std::vector<std::string> symbols;
@@ -64,6 +69,11 @@ std::vector<std::string> order_symbols(const OrderRequest& request) {
 std::vector<std::string> chain_symbols(const OrderRequest& request) {
   std::vector<std::string> symbols;
   append_chain_symbols(request, symbols);
+  return symbols;
+}
+std::vector<std::string> trigger_underlyings(const OrderRequest& request) {
+  std::vector<std::string> symbols;
+  append_trigger_underlyings(request, symbols);
   return symbols;
 }
 void validate_stock_order(const StockOrderRequest& r) {

@@ -135,9 +135,9 @@ without `--require-token`, reads ignore one that matches nothing, except expired
 sandbox credentials when sandboxes are offered. The server prints
 only the link for a token it keeps in a file, as the Docker image does, and never
 prints named tokens. The token file must hold a valid token at startup; after that the
-server reloads it whenever its modification time or size changes, on `SIGHUP`, or on an
-admin `POST /api/tokens/reload`, so edits rotate or revoke tokens at once, without a
-restart. A malformed replacement keeps the last good set; an empty one revokes every
+server reloads it whenever its contents, permissions or owner change, on `SIGHUP`, or on
+an admin `POST /api/tokens/reload`, so edits rotate or revoke tokens at once, without a
+restart. A file it could not load is tried again after five seconds even if unchanged. A malformed replacement keeps the last good set; an empty one revokes every
 named token ([API](api.md)). Without `--token-file`, `SIGHUP`, which a closing terminal
 or SSH session sends, stops openportd as `SIGINT` and `SIGTERM` do, unless it was
 started under `nohup`. Each secret is at least eight printable characters,
@@ -154,6 +154,11 @@ origin; behind a proxy that rewrites the Host header, list your public origin wi
 the host of an allowed origin, or a name given with `--allowed-host` (such as a proxy's
 upstream name), so a web page cannot reach it through DNS rebinding. Check your data
 provider's terms before sharing an instance with anyone else.
+
+Readers without an admin token are not told where the server keeps its files, unless it
+takes writes without a token on a loopback address: `directory` fields are left out or
+null, and errors about a file name it without its directory, in answers and live updates.
+openportd's own log always prints the full path.
 
 Journal repair accepts `openportd --repair-journals --dry-run` to report each
 file, bytes that would be cut, and verified records kept without changing files or

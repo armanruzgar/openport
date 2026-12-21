@@ -269,7 +269,10 @@ class Engine final : public MetricsSource {
   [[nodiscard]] std::string fixed_subscription() const;
   /// Engine thread: applies one change and completes it.
   void apply_underlying(PendingUnderlying& pending);
-  /// Engine thread: the accounts holding, working or watching anything on `symbol`.
+  /// Engine thread: tells the accounts which underlyings running additions carry.
+  void carry_added();
+  /// Engine thread: the accounts holding, working or watching anything on `symbol`,
+  /// their orders' triggers and running playbooks included.
   [[nodiscard]] std::vector<std::string> accounts_using(const std::string& symbol) const;
   /// When `symbol`'s feed was first owed an update: the engine's start, or its addition.
   /// mutex_ held, or on the engine thread, which alone writes added_.
