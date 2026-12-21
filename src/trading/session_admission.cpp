@@ -500,7 +500,7 @@ Decision combo_check(const State& s, const Order& o, Stage stage) {
     if (first && c->second.underlying != first->underlying) return failure(Reason::INVALID_ORDER, "All legs must share one underlying");
     first = &c->second;
     if (s.time >= c->second.expiry_time()) return failure(Reason::EXPIRED, "A leg's contract has expired");
-    if (auto d = session_check(c->second, s.time, r); !d.ok()) { d.scope = leg.symbol; return d; }
+    if (auto d = session_check(s, c->second, r); !d.ok()) { d.scope = leg.symbol; return d; }
     if (r.quantity > s.config.limits.max_order_contracts / leg.ratio)
       return {Reason::MAX_ORDER_CONTRACTS, "A leg's contract count exceeds the order limit",
               static_cast<double>(r.quantity) * static_cast<double>(leg.ratio), static_cast<double>(s.config.limits.max_order_contracts), leg.symbol};
@@ -760,7 +760,7 @@ Decision order_check(const State& s, const Order& o, Stage stage) {
   const auto c = s.contracts.find(request.symbol);
   if (c == s.contracts.end()) return failure(Reason::UNKNOWN_CONTRACT, "Order must reference a registered canonical OSI definition");
   if (s.time >= c->second.expiry_time()) return failure(Reason::EXPIRED, "Contract has expired");
-  if (const auto d = session_check(c->second, s.time, request); !d.ok()) return d;
+  if (const auto d = session_check(s, c->second, request); !d.ok()) return d;
   if (request.client_order_id.empty() || request.quantity <= 0 ||
       (request.side != Side::Buy && request.side != Side::Sell) ||
       (request.type != OrderType::Market && request.type != OrderType::Limit) ||

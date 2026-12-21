@@ -480,6 +480,10 @@ class TradingSession {
   /// 1–12: 50,000,000 units of simplex pivots, its exact checks uncounted, so a book
   /// the current budget gives up on may still be certified.
   void set_revised_margin_budget(bool revised);
+  /// Preserve closing orders and account upkeep when verifying replay drivers 1–13: a
+  /// resting close outliving a position that a rule, an exercise or an assignment
+  /// closed, and a share bracket's exits keeping their size after a partial sale.
+  void set_revised_closes(bool revised);
   /// Owner-thread fill context. Null retains legacy acceptance-only behavior.
   /// This supplies values, never a callback; checks journal the values they use.
   /// Full records are retained only when reproducing runs predating compact inputs.

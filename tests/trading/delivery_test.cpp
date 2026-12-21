@@ -1490,5 +1490,169 @@ TEST(TradingDelivery, ALateSettlementKeepsANewerSharePrice) {
     EXPECT_EQ(s.snapshot()->stock_fills.back().price, revised ? m("480") : m("510"));
   }
 }
+/// A resting sell of `shares` SPY, at a limit or a stop.
+StockOrderRequest resting_sell(std::string id, Quantity shares, std::optional<std::string_view> limit, std::optional<std::string_view> stop) {
+  StockOrderRequest r;
+  r.client_order_id = std::move(id);
+  r.symbol = "SPY";
+  r.side = Side::Sell;
+  r.type = stop ? StockOrderType::Stop : StockOrderType::Limit;
+  r.tif = TimeInForce::Gtc;
+  r.shares = shares;
+  if (limit) r.limit_price = m(*limit);
+  if (stop) r.stop_price = m(*stop);
+  return r;
+}
+
+TEST(TradingDelivery, AnExerciseTakesTheClosingOrdersOfTheContractsItUses) {
+  const auto call = *md::parse_osi("SPY261022C00490000");
+  for (const bool revised : {true, false}) {
+    Spy f;
+    TradingSession s(roomy(), f.time);
+    s.set_revised_closes(revised);
+    f.define(s, call);
+    f.quote(s, call, "21.00", "21.20");
+    ASSERT_TRUE(s.submit(f.market("calls", call, 5), f.time).decision.ok());
+    auto target = f.market("target", call, 5, Side::Sell);
+    target.type = OrderType::Limit;
+    target.tif = TimeInForce::Gtc;
+    target.limit_price = m("23.00");
+    ASSERT_TRUE(s.submit(target, f.time).decision.ok());
+    // Two of the five exercised: the resting sell keeps to the three left, and a retry
+    // of it is still answered as the order it named.
+    ASSERT_TRUE(s.exercise(call.osi_symbol(), 2, f.time).decision.ok());
+    const auto resized = s.snapshot()->recent_orders.at(1);
+    EXPECT_EQ(resized.request.quantity, revised ? 3 : 5);
+    EXPECT_EQ(resized.reduce_only, revised);
+    const auto retried = s.submit(target, f.time);
+    EXPECT_TRUE(retried.replayed);
+    EXPECT_TRUE(retried.decision.ok()) << retried.decision.message;
+    EXPECT_EQ(retried.order_id, 2U);
+    ASSERT_TRUE(s.exercise(call.osi_symbol(), 3, f.time).decision.ok());
+    const auto ended = s.snapshot()->recent_orders.at(1);
+    EXPECT_EQ(ended.open(), !revised);
+    if (revised) { EXPECT_EQ(ended.reason.code, Reason::POSITION_CLOSED); }
+    f.time += md::kNanosPerSecond;
+    f.quote(s, call, "23.10", "23.30");
+    EXPECT_EQ(s.snapshot()->positions.empty(), revised);  // before driver 14 it sold five naked calls
+  }
+}
+
+TEST(TradingDelivery, AnExerciseLeavesClosesItsRemainingContractsBackAsTheyWere) {
+  const auto call = *md::parse_osi("SPY261022C00490000");
+  Spy f;
+  TradingSession s(roomy(), f.time);
+  f.define(s, call);
+  f.quote(s, call, "21.00", "21.20");
+  ASSERT_TRUE(s.submit(f.market("calls", call, 5), f.time).decision.ok());
+  auto target = f.market("target", call, 2, Side::Sell);
+  target.type = OrderType::Limit;
+  target.tif = TimeInForce::Gtc;
+  target.limit_price = m("23.00");
+  ASSERT_TRUE(s.submit(target, f.time).decision.ok());
+  ASSERT_TRUE(s.exercise(call.osi_symbol(), 3, f.time).decision.ok());
+  const auto kept = s.snapshot()->recent_orders.at(1);
+  EXPECT_TRUE(kept.open());
+  EXPECT_FALSE(kept.reduce_only);
+  EXPECT_EQ(kept.request.quantity, 2);
+}
+
+TEST(TradingDelivery, SharesAPutExerciseDeliversLeaveTheirWorkingSells) {
+  const auto put = *md::parse_osi("SPY261022P00530000");
+  for (const bool revised : {true, false}) {
+    Spy f;
+    TradingSession s(roomy(), f.time);
+    s.set_revised_closes(revised);
+    f.define(s, put);
+    f.quote(s, put, "21.00", "21.20");
+    ASSERT_TRUE(s.trade_stock("SPY", 300, f.time).decision.ok());
+    ASSERT_TRUE(s.submit(f.market("puts", put, 3), f.time).decision.ok());
+    // The older target keeps the shares it reduces first; the later stop takes what is left.
+    const auto target = resting_sell("target", 100, "520.00", {}), stop = resting_sell("stop", 200, {}, "500.00");
+    ASSERT_TRUE(s.submit_stock_order(target, f.time).decision.ok());
+    ASSERT_TRUE(s.submit_stock_order(stop, f.time).decision.ok());
+    ASSERT_TRUE(s.exercise(put.osi_symbol(), 1, f.time).decision.ok());
+    EXPECT_EQ(stock(s, "SPY")->position.shares, 200);
+    const auto orders = s.snapshot()->stock_orders;
+    EXPECT_EQ(orders[0].request.shares, 100);
+    EXPECT_EQ(orders[1].request.shares, revised ? 100 : 200);
+    // A retry still finds the terms the resized order was given, and refuses others.
+    const auto retried = s.submit_stock_order(stop, f.time);
+    EXPECT_TRUE(retried.replayed);
+    EXPECT_EQ(retried.order_id, 2U);
+    if (revised) {
+      auto other = stop;
+      other.shares = 100;
+      EXPECT_EQ(s.submit_stock_order(other, f.time).decision.code, Reason::DUPLICATE_CLIENT_ID);
+    }
+    ASSERT_TRUE(s.exercise(put.osi_symbol(), 2, f.time).decision.ok());
+    EXPECT_EQ(stock(s, "SPY"), nullptr);
+    for (const auto& o : s.snapshot()->stock_orders) {
+      EXPECT_EQ(o.open(), !revised);
+      if (revised) { EXPECT_EQ(o.reason.code, Reason::POSITION_CLOSED); }
+    }
+    f.time += md::kNanosPerSecond;
+    f.spot = 521;
+    f.price(s);
+    EXPECT_EQ(stock(s, "SPY") == nullptr, revised);  // before driver 14 the target sold short
+  }
+}
+
+TEST(TradingDelivery, AnAssignmentTakesTheBuyThatWouldHaveClosedIt) {
+  const auto call = *md::parse_osi("SPY261022C00400000");
+  int assigned = 0;
+  // Each start draws its own assignment, at even odds.
+  for (int start = 0; start < 12; ++start) {
+    for (const bool revised : {true, false}) {
+      Spy f;
+      f.time += start * md::kNanosPerSecond;
+      TradingSession s(roomy(), f.time);
+      s.set_revised_closes(revised);
+      f.define(s, call);
+      f.quote(s, call, "109.00", "109.10");
+      ASSERT_TRUE(s.submit(f.market("short", call, 1, Side::Sell), f.time).decision.ok());
+      auto cover = f.market("cover", call, 1);
+      cover.type = OrderType::Limit;
+      cover.tif = TimeInForce::Gtc;
+      cover.limit_price = m("105.00");
+      ASSERT_TRUE(s.submit(cover, f.time).decision.ok());
+      f.time = md::new_york_to_utc({2026, 9, 22}, 15, 59, 50);
+      f.quote(s, call, "109.00", "109.10");
+      ASSERT_TRUE(s.roll_day(md::new_york_to_utc({2026, 9, 22}, 17, 1)).decision.ok());
+      const bool gone = s.snapshot()->positions.empty();
+      if (gone && revised) ++assigned;
+      const auto after = s.snapshot()->recent_orders.at(1);
+      EXPECT_EQ(after.open(), !gone || !revised);
+      if (gone && revised) { EXPECT_EQ(after.reason.code, Reason::POSITION_CLOSED); }
+      f.time = md::new_york_to_utc({2026, 9, 23}, 10, 0);
+      f.spot = 504;
+      f.quote(s, call, "104.00", "104.50");
+      // It closes the short while there is one, and before driver 14 opened a long without it.
+      EXPECT_EQ(s.snapshot()->positions.size(), gone && !revised ? 1U : 0U);
+    }
+  }
+  EXPECT_GT(assigned, 0);
+  EXPECT_LT(assigned, 12);
+}
+
+TEST(TradingDelivery, ADeliveryAtExpiryEndsTheSellsOfTheSharesItTakes) {
+  const auto call = *md::parse_osi("SPY260922C00490000");
+  for (const bool revised : {true, false}) {
+    Spy f;
+    TradingSession s(roomy(), f.time);
+    s.set_revised_closes(revised);
+    f.define(s, call);
+    f.quote(s, call, "20.00", "20.20");
+    ASSERT_TRUE(s.trade_stock("SPY", 200, f.time).decision.ok());
+    ASSERT_TRUE(s.submit(f.market("covered", call, 1, Side::Sell), f.time).decision.ok());
+    ASSERT_TRUE(s.submit_stock_order(resting_sell("stop", 200, {}, "480.00"), f.time).decision.ok());
+    ASSERT_TRUE(s.settle(call.osi_symbol(), m("510"), call.expiry_time()).decision.ok());
+    EXPECT_EQ(stock(s, "SPY")->position.shares, 100);
+    const auto stop = s.snapshot()->stock_orders[0];
+    EXPECT_TRUE(stop.open());
+    EXPECT_EQ(stop.request.shares, revised ? 100 : 200);
+  }
+}
+
 }  // namespace
 }  // namespace openport::trading

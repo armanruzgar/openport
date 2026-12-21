@@ -398,6 +398,10 @@ struct StockOrder {
   Quantity filled_shares = 0;
   Money fill_price;
   std::string actor = "unknown";
+  /// The request as submitted, once the account's own reduction of the shares it closes
+  /// resized it, so a retry of its client ID still finds the original terms.
+  std::optional<StockOrderRequest> submitted = {};
+  [[nodiscard]] const StockOrderRequest& submission() const { return submitted ? *submitted : request; }
   [[nodiscard]] bool open() const {
     return status == OrderStatus::Working || status == OrderStatus::PartiallyFilled || status == OrderStatus::Armed;
   }

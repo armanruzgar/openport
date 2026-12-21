@@ -205,7 +205,8 @@ PayoutQuote payout_quote(const TradingSnapshot& s, const AccountRules& rules) {
   q.funded = rules.phase == Phase::Funded && p.qualifying_days > 0;
   q.active = e.status == EvaluationStatus::Active;
   // Shares count as holdings: their marks are in equity, not in cash.
-  q.flat = s.positions.empty() && s.stocks.empty() && s.open_orders.empty();
+  q.flat = s.positions.empty() && s.stocks.empty() && s.open_orders.empty() &&
+           std::none_of(s.stock_orders.begin(), s.stock_orders.end(), [](const StockOrder& o) { return o.open(); });
   q.qualifying_days = e.qualifying_days;
   q.required_days = p.qualifying_days;
   const auto add_day = [&](md::Date day, Money profit) {
@@ -366,6 +367,10 @@ void TradingSession::set_revised_share_attempts(bool revised) {
 }
 void TradingSession::set_revised_margin_budget(bool revised) {
   impl_->state.revised_margin_budget = revised;
+  impl_->snapshot = std::make_shared<TradingSnapshot>(snapshot_of(impl_->state));
+}
+void TradingSession::set_revised_closes(bool revised) {
+  impl_->state.revised_closes = revised;
   impl_->snapshot = std::make_shared<TradingSnapshot>(snapshot_of(impl_->state));
 }
 void TradingSession::set_opening_rule_inputs(std::optional<OpeningRuleInputs> inputs, bool compact) {
@@ -875,12 +880,14 @@ Decision place_close(State& s, OrderRequest request, const Decision& rejection, 
     decision = s.time >= contract.expiry_time() ? failure(Reason::EXPIRED, "Contract has expired")
         : pricing.limit && !md::trading_session(contract.root, s.time).open
             ? failure(Reason::SESSION_CLOSED, "Flatten requires an open trading session")
-            : session_check(contract, s.time, stored.request);
+            : session_check(s, contract, stored.request);
     if (!decision.ok() && multi_leg(stored.request)) decision.scope = symbol;
   }
   if (!decision.ok()) {
     stored.status = OrderStatus::Rejected;
     stored.reason = decision;
+    // Replay drivers 1-13 recorded no end for it.
+    if (s.revised_closes) stored.ended_at = s.time;
     event(events, "order_rejected", stored);
     return decision;
   }
@@ -945,7 +952,7 @@ CommandResult TradingSession::close_positions(std::optional<std::string> underly
       auto decision = account_check(s, true);
       if (decision.ok() && rejection != rejections.end()) decision = rejection->second;
       if (decision.ok()) decision = pricing.limit && !md::trading_session(contract.root, s.time).open
-          ? failure(Reason::SESSION_CLOSED, "Flatten requires an open trading session") : session_check(contract, s.time, market);
+          ? failure(Reason::SESSION_CLOSED, "Flatten requires an open trading session") : session_check(s, contract, market);
       gate(contract.underlying, std::move(decision));
     }
     // Shares close at the underlying's fresh price in the regular session.
@@ -1332,7 +1339,9 @@ CommandResult TradingSession::settle(const std::string& symbol, Money settlement
       const auto printed = s.revised_lifecycle ? settlement_print_time(it->second, time) : time;
       if (const auto mark = s.stock_marks.find(underlying); mark == s.stock_marks.end() || mark->second.time <= printed)
         s.stock_marks[underlying] = {settlement, printed};
+      const auto closes = working_share_closes(s, underlying);
       trade_shares(s, underlying, shares, delivery_price, StockSource::Delivery, symbol);
+      sync_share_orders(s, underlying, closes, events);
       // An adjusted series' effective strike is rounded to the micro-dollar, so a pin
       // assignment's shares at it can miss the strike amount by a fraction of a cent:
       // the cash takes the exact amount, 100 times the strike less the cash in lieu a
@@ -1405,10 +1414,13 @@ void assign_early(State& s, const std::vector<Dividend>& dividends, const std::v
     if (contracts == 0) continue;
     const auto shares = delivered(s, contract, -contracts);
     const auto fee = exercise_fee(s, contracts);
+    const auto closes = working_closes(s, {symbol});
+    const auto share_closes = working_share_closes(s, contract.underlying);
     fill_position(s, symbol, contracts, intrinsic, fee);
     s.closures.push_back({symbol, -contracts, intrinsic, s.time, ClosureKind::Assignment, s.fills.size(), fee});
     if (shares != 0) trade_shares(s, contract.underlying, shares, *price, StockSource::Assignment, symbol);
-    sync_exits(s, symbol, events);
+    sync_closes(s, closes, {symbol}, events);
+    if (shares != 0) sync_share_orders(s, contract.underlying, share_closes, events);
     if (shares != 0 && s.config.rules.buying_power)
       s.stock_fills.mut(s.stock_fills.size() - 1).buying_power_after = buying_power(s).total.available;
     event(events, "assignment", Json{{"symbol", symbol}, {"contracts", contracts}, {"of", short_contracts}, {"reason", reason},
@@ -1784,7 +1796,9 @@ CommandResult TradingSession::request_payout(Money amount, Timestamp time) {
   return impl_->transact(time, "payout", [&](State& s, Events& events) {
     const auto& rules = s.config.rules;
     auto& e = s.evaluation;
-    const auto snapshot = snapshot_of(s);
+    auto snapshot = snapshot_of(s);
+    // Replay drivers 1-13 paid out while share orders worked.
+    if (!s.revised_closes) snapshot.stock_orders.clear();
     const auto quote = payout_quote(snapshot, rules);
     auto reject = [&](std::string message, Money limit) {
       return CommandResult{{Reason::INVALID_PAYOUT, std::move(message), amount.dollars(), limit.dollars(), "aggregate"}, {}, 0};
@@ -2139,6 +2153,20 @@ CommandResult TradingSession::exercise(const std::string& symbol, Quantity contr
       t.closures.push_back({symbol, contracts, intrinsic, t.time, ClosureKind::Exercise, t.fills.size(), fee});
       if (shares != 0) trade_shares(t, contract.underlying, shares, *price, StockSource::Exercise, symbol);
     };
+    // Working closes the exercise leaves without a position shrink or end with it.
+    const auto closes = working_closes(s, {symbol});
+    const auto share_closes = working_share_closes(s, contract.underlying);
+    const auto sync = [&](State& t, Events& changes) {
+      sync_closes(t, closes, {symbol}, changes);
+      if (shares != 0) sync_share_orders(t, contract.underlying, share_closes, changes);
+    };
+    // What the checks see: the account as the exercise leaves it (replay drivers 1-13
+    // checked it with those orders as they were).
+    const auto project = [&](State& t) {
+      apply(t);
+      Events ignored;
+      if (t.revised_closes) sync(t, ignored);
+    };
     // Shares the exercise opens, or adds to, enter the plan as a share trade would:
     // its entry windows, stop requirement, hedging, trade-risk and exposure rules
     // apply. Shares that only reduce a holding, as a put against long shares, do not.
@@ -2146,19 +2174,19 @@ CommandResult TradingSession::exercise(const std::string& symbol, Quantity contr
       if (const auto d = plan_entry_check(s.config.rules, contract.underlying, s.time); !d.ok()) return CommandResult{d, {}, 0};
       ShareTerms terms;
       terms.exercise = true;
-      if (const auto d = opening_share_rules_check(s, contract.underlying, shares, *price, terms, events, apply); !d.ok())
+      if (const auto d = opening_share_rules_check(s, contract.underlying, shares, *price, terms, events, project); !d.ok())
         return CommandResult{d, {}, 0};
     }
     if (s.config.rules.buying_power) {
       State projected = s;
-      apply(projected);
+      project(projected);
       const auto power = buying_power(projected).total;
       if (free_power(projected) < free_power(s) && power.available < Money{})
         return CommandResult{{Reason::BUYING_POWER, "Exercise needs more buying power than the account has available",
                               (-power.available).dollars(), 0.0, contract.underlying}, {}, 0};
     }
     apply(s);
-    sync_exits(s, symbol, events);
+    sync(s, events);
     event(events, "exercise", Json{{"symbol", symbol}, {"contracts", contracts}, {"intrinsic", intrinsic},
                                    {"underlying", contract.underlying}, {"shares", shares}, {"price", *price}});
     return CommandResult{};
@@ -2255,6 +2283,7 @@ CommandResult TradingSession::trade_stock(const std::string& symbol, Quantity si
     }
     if (const auto d = share_close_check(s, symbol); !d.ok()) return CommandResult{d, {}, 0};
     const auto d = trade_shares_checked(s, symbol, signed_shares, *stock_price(s, symbol), terms, events);
+    if (d.ok()) sync_share_orders(s, symbol, {}, events);
     return CommandResult{d, {}, 0};
   });
 }
@@ -2278,8 +2307,8 @@ CommandResult TradingSession::submit_stock_order(StockOrderRequest request, Time
     } else {
       auto terms = named;
       terms.oco.clear();
-      same = o.request == terms && (o.oco != 0) == !named.oco.empty();
-      if (same && o.oco != 0) same = current.stock_orders.at(static_cast<std::size_t>(o.oco - 1)).request == named.oco.front();
+      same = o.submission() == terms && (o.oco != 0) == !named.oco.empty();
+      if (same && o.oco != 0) same = current.stock_orders.at(static_cast<std::size_t>(o.oco - 1)).submission() == named.oco.front();
     }
     CommandResult replay{!same ? failure(Reason::DUPLICATE_CLIENT_ID, "Client order ID already used with other terms")
                                : o.status == OrderStatus::Rejected ? o.reason : Decision{},

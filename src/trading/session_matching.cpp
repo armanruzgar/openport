@@ -98,7 +98,7 @@ FillContext fill_context(const State& s, const std::string& symbol, const Measur
   context.buying_power = snapshot.buying_power.available;
   return context;
 }
-void on_fill(State& s, OrderId id, Quantity units, Events& events);
+void on_fill(State& s, OrderId id, Quantity units, const std::vector<OrderId>& closes, Events& events);
 void annotate_opening(State& s, const OrderRequest& r, const std::string& symbol, Quantity contracts, Events& events) {
   const auto q = held(s, symbol);
   if ((q != 0 && ((q > 0) == (contracts > 0) || magnitude(contracts) <= magnitude(q))) ||
@@ -427,6 +427,7 @@ void match_one(State& s, OrderId id, Events& events, std::optional<OrderId> inco
   const bool opening = quantity > capacity;
   const auto quote = book.quote;
   const auto taken = fill_quote(book, side);
+  const auto closes = o.system ? working_closes(s, {symbol}) : std::vector<OrderId>{};
   fill_position(s, symbol, side == Side::Buy ? quantity : -quantity, price, fee);
   // A queued fill trades with the other side's flow at its own price, not the far side's displayed size.
   if (!given && !queued) {
@@ -445,7 +446,7 @@ void match_one(State& s, OrderId id, Events& events, std::optional<OrderId> inco
   s.fills.push_back(fill);
   event(events, "fill", fill);
   count_execution(s, order);
-  on_fill(s, id, quantity, events);
+  on_fill(s, id, quantity, closes, events);
   guardrail_fill(s, id, opening, realised_before, events);
   observe_equity(s, events);
 }
@@ -527,6 +528,7 @@ void match_combo(State& s, OrderId id, Events& events, std::optional<OrderId> in
     const auto position = held(s, leg.symbol);
     return units * leg.ratio > (leg.side == Side::Buy ? std::max<Quantity>(0, -position) : std::max<Quantity>(0, position));
   });
+  const auto closes = o.system ? working_closes(s, order_symbols(request)) : std::vector<OrderId>{};
   for (std::size_t i = 0; i < slices.size(); ++i) {
     const auto& slice = slices[i];
     const auto context = fill_context(s, slice.symbol, before);
@@ -552,7 +554,7 @@ void match_combo(State& s, OrderId id, Events& events, std::optional<OrderId> in
   order.status = order.remaining() == 0 ? OrderStatus::Filled : OrderStatus::PartiallyFilled;
   if (order.status == OrderStatus::Filled) order.ended_at = s.time;
   count_execution(s, order);
-  on_fill(s, id, units, events);
+  on_fill(s, id, units, closes, events);
   guardrail_fill(s, id, opening, realised_before, events);
   observe_equity(s, events);
 }
@@ -696,8 +698,11 @@ namespace {
 void shrink_exit(State& s, OrderId id, Quantity capacity, Events& events) {
   if (s.orders[id - 1].remaining() <= capacity) return;
   auto& exit = s.orders.mut(id - 1);
-  // A held spread's exits were submitted; a retry still finds their original terms.
-  if (exit.request.exits_only && !exit.submitted) exit.submitted = exit.request;
+  // What the trader submitted keeps its original terms, so a retry still finds it: a held
+  // spread's exits and (driver 14; replay drivers 1-13 kept only those) any close that
+  // became reduce-only.
+  if (!exit.submitted && (exit.request.exits_only || (s.revised_closes && !exit.system && exit.parent == 0)))
+    exit.submitted = exit.request;
   exit.request.quantity = exit.filled_quantity + capacity;
   event(events, "order_resized", exit);
 }
@@ -713,6 +718,34 @@ void sync_exits(State& s, const std::string& symbol, Events& events) {
       cancel_order(s, id, failure(Reason::POSITION_CLOSED, "The position this exit protected is closed"), events);
     } else shrink_exit(s, id, capacity, events);
   }
+}
+/// The trader's working orders that each only close part of what is held and touch
+/// `symbols`: what the account's own reduction of them must not turn into openings.
+/// None under replay drivers 1-13, which left those orders as they were.
+std::vector<OrderId> working_closes(const State& s, const std::vector<std::string>& symbols) {
+  std::vector<OrderId> ids;
+  if (!s.revised_closes) return ids;
+  for (const auto id : open_ids(s)) {
+    const auto& o = s.orders[id - 1];
+    if (o.system || kept_within(o) || !closing_only(s, o, false)) continue;
+    if (std::any_of(symbols.begin(), symbols.end(), [&](const std::string& symbol) { return touches(o.request, symbol); }))
+      ids.push_back(id);
+  }
+  return ids;
+}
+/// After `symbols` were reduced: their exits stay within the position (sync_exits), and
+/// so do `closes`, the working_closes from before it. Those that no longer fit together
+/// become reduce-only, as flat time makes them, so they shrink with the position and end
+/// with POSITION_CLOSED instead of opening one.
+void sync_closes(State& s, const std::vector<OrderId>& closes, const std::vector<std::string>& symbols, Events& events) {
+  std::vector<OrderId> unbacked;
+  for (const auto id : closes)
+    if (const auto& o = s.orders[id - 1]; o.open() && !closing_only(s, o)) unbacked.push_back(id);
+  for (const auto id : unbacked) {
+    s.orders.mut(id - 1).reduce_only = true;
+    event(events, "order_reduce_only", s.orders[id - 1]);
+  }
+  for (const auto& symbol : symbols) sync_exits(s, symbol, events);
 }
 /// Create a bracket's exits on the entry's first fill and grow them with later
 /// fills. A stop is armed until reached, then trades at market (IOC); a limit
@@ -768,7 +801,8 @@ void attach_exits(State& s, OrderId entry_id, Events& events) {
   }
 }
 namespace {
-void on_fill(State& s, OrderId id, Quantity units, Events& events) {
+/// `closes`: the trader's working_closes from before one of the account's own closes filled.
+void on_fill(State& s, OrderId id, Quantity units, const std::vector<OrderId>& closes, Events& events) {
   detail::update_reviews(s);
   const auto order = s.orders.at(static_cast<std::size_t>(id - 1));
   // One exit filling completely cancels the other; a partial fill leaves it to
@@ -791,7 +825,7 @@ void on_fill(State& s, OrderId id, Quantity units, Events& events) {
   if (order.role != OrderRole::Normal && order.parent != 0 && s.orders.at(static_cast<std::size_t>(order.parent - 1)).open())
     cancel_order(s, order.parent, failure(Reason::OCO_FILLED, "An exit filled; the remaining entry is cancelled"), events);
   if (order.request.bracket && !order.request.exits_only) attach_exits(s, id, events);
-  for (const auto& symbol : order_symbols(s.orders.at(static_cast<std::size_t>(id - 1)).request)) sync_exits(s, symbol, events);
+  sync_closes(s, closes, order_symbols(s.orders.at(static_cast<std::size_t>(id - 1)).request), events);
 }
 }  // namespace
 }  // namespace session_internal

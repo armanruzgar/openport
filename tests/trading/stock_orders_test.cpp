@@ -697,5 +697,121 @@ TEST(StockOrders, AnOcoPairTakesAClientIdOfUpTo64Bytes) {
   pair.client_order_id = std::string(65, 'x');
   EXPECT_THROW(s.submit_stock_order(pair, open), TradingError);
 }
+/// 100 shares bought at 500 with a stop at 495 and a target at 510: orders 1, 2 and 3.
+StockOrderRequest bracketed(std::string id = "entry") {
+  auto entry = order(std::move(id), Side::Buy, StockOrderType::Limit, 100, "500.00");
+  entry.stop_loss = m("495");
+  entry.take_profit = m("510");
+  return entry;
+}
+
+TEST(StockOrders, ABracketFollowsTheSharesItProtects) {
+  test::RecordingFile file;
+  auto path = (file.directory / "follow.jsonl").string();
+  TradingSession s(config(), ny(10), test::create_journal(path));
+  ASSERT_TRUE(s.submit_stock_order(bracketed(), ny(10), StockPrice{"SPY", ny(10), m("500")}).decision.ok());
+  // Selling part of them resizes both exits at once, without waiting for a price.
+  ASSERT_TRUE(s.trade_stock("SPY", -60, ny(10)).decision.ok());
+  EXPECT_EQ(stock_order(s, 2).request.shares, 40);
+  EXPECT_EQ(stock_order(s, 3).request.shares, 40);
+  EXPECT_TRUE(stock_order(s, 2).open());
+  // Shares bought later are not theirs to sell.
+  ASSERT_TRUE(s.trade_stock("SPY", 60, ny(10)).decision.ok());
+  ASSERT_TRUE(price(s, ny(10, 1), "494").decision.ok());
+  EXPECT_EQ(stock_order(s, 2).status, OrderStatus::Filled);
+  EXPECT_EQ(stock_order(s, 2).filled_shares, 40);
+  EXPECT_EQ(stock_order(s, 3).reason.code, Reason::OCO_FILLED);
+  EXPECT_EQ(s.snapshot()->stocks.at(0).position.shares, 60);
+  EXPECT_EQ(TradingSession::recover(FileJournal::read(path)).snapshot_json(), s.snapshot_json());
+}
+
+TEST(StockOrders, ABracketEndsWithItsSharesAndNeverSellsOnesBoughtLater) {
+  for (const bool revised : {true, false}) {
+    TradingSession s(config(), ny(10));
+    s.set_revised_closes(revised);
+    ASSERT_TRUE(s.submit_stock_order(bracketed(), ny(10), StockPrice{"SPY", ny(10), m("500")}).decision.ok());
+    ASSERT_TRUE(s.trade_stock("SPY", -100, ny(10)).decision.ok());
+    EXPECT_EQ(stock_order(s, 2).open(), !revised);
+    ASSERT_TRUE(s.trade_stock("SPY", 100, ny(10)).decision.ok());
+    ASSERT_TRUE(price(s, ny(10, 1), "494").decision.ok());
+    if (revised) {
+      for (const OrderId id : {2, 3}) {
+        EXPECT_EQ(stock_order(s, id).status, OrderStatus::Cancelled);
+        EXPECT_EQ(stock_order(s, id).reason.code, Reason::POSITION_CLOSED);
+        EXPECT_EQ(stock_order(s, id).ended_at, ny(10));
+      }
+      EXPECT_EQ(s.snapshot()->stocks.at(0).position.shares, 100);
+    } else {
+      // Replay drivers 1-13: the old stop sells the shares bought back.
+      EXPECT_EQ(stock_order(s, 2).status, OrderStatus::Filled);
+      EXPECT_TRUE(s.snapshot()->stocks.empty());
+    }
+  }
+}
+
+TEST(StockOrders, OneBracketsExitResizesAnothersAndAFlattenEndsThemAll) {
+  TradingSession s(config(), ny(10));
+  ASSERT_TRUE(s.submit_stock_order(bracketed("first"), ny(10), StockPrice{"SPY", ny(10), m("500")}).decision.ok());
+  auto second = bracketed("second");
+  second.shares = 60;
+  second.stop_loss = m("490");
+  ASSERT_TRUE(s.submit_stock_order(second, ny(10)).decision.ok());
+  // The first stop leaves 60 shares, which the second bracket protects whole.
+  ASSERT_TRUE(price(s, ny(10, 1), "494").decision.ok());
+  EXPECT_EQ(s.snapshot()->stocks.at(0).position.shares, 60);
+  EXPECT_EQ(stock_order(s, 5).request.shares, 60);
+  EXPECT_TRUE(stock_order(s, 5).open());
+  ASSERT_TRUE(s.close_positions(std::nullopt, ny(10, 1)).decision.ok());
+  EXPECT_EQ(stock_order(s, 5).reason.code, Reason::POSITION_CLOSED);
+  EXPECT_EQ(stock_order(s, 6).reason.code, Reason::POSITION_CLOSED);
+}
+
+TEST(StockOrders, SharesARuleClosesTakeTheirRestingSellsWithThem) {
+  enum class Rule { OpenLoss, DayLock };
+  for (const auto rule : {Rule::OpenLoss, Rule::DayLock}) {
+    for (const bool stop : {false, true}) {
+      for (const bool revised : {true, false}) {
+        SCOPED_TRACE(testing::Message() << static_cast<int>(rule) << stop << revised);
+        auto c = config();
+        c.rules.max_drawdown = m("50000");
+        if (rule == Rule::OpenLoss) {
+          OpenLossCap cap;
+          cap.amount = m("1000");
+          c.rules.open_loss_cap = cap;
+        } else {
+          c.rules.daily_loss_limit = m("1000");
+          c.rules.daily_loss_action = BreachAction::Lock;
+        }
+        TradingSession s(c, ny(10));
+        s.set_revised_closes(revised);
+        ASSERT_TRUE(s.trade_stock("SPY", 100, ny(10), StockPrice{"SPY", ny(10), m("500")}).decision.ok());
+        auto sell = stop ? order("exit", Side::Sell, StockOrderType::Stop, 100, {}, "485.00")
+                         : order("exit", Side::Sell, StockOrderType::Limit, 100, "505.00");
+        sell.tif = TimeInForce::Gtc;
+        ASSERT_TRUE(s.submit_stock_order(sell, ny(10)).decision.ok());
+        ASSERT_TRUE(price(s, ny(10, 5), "489").decision.ok());
+        ASSERT_TRUE(s.snapshot()->stocks.empty());
+        EXPECT_EQ(stock_order(s, 1).open(), !revised);
+        if (revised) { EXPECT_EQ(stock_order(s, 1).reason.code, Reason::POSITION_CLOSED); }
+        // The next day's price past it has nothing to sell; before driver 14 it sold short.
+        ASSERT_TRUE(s.roll_day(ny(17, 1)).decision.ok());
+        ASSERT_TRUE(price(s, ny(10, 0, {2026, 9, 23}), stop ? "484" : "506").decision.ok());
+        EXPECT_EQ(s.snapshot()->stocks.empty(), revised);
+      }
+    }
+  }
+}
+
+TEST(StockOrders, AFlattenLeavesTheTradersWorkingShareOrders) {
+  TradingSession s(config(), ny(10));
+  ASSERT_TRUE(s.trade_stock("SPY", 100, ny(10), StockPrice{"SPY", ny(10), m("500")}).decision.ok());
+  auto sell = order("target", Side::Sell, StockOrderType::Limit, 100, "505.00");
+  sell.tif = TimeInForce::Gtc;
+  ASSERT_TRUE(s.submit_stock_order(sell, ny(10)).decision.ok());
+  ASSERT_TRUE(s.close_positions(std::nullopt, ny(10)).decision.ok());
+  EXPECT_TRUE(s.snapshot()->stocks.empty());
+  EXPECT_TRUE(stock_order(s, 1).open());
+}
+
 }  // namespace
 }  // namespace openport::trading

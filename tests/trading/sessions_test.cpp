@@ -696,5 +696,116 @@ TEST(TradingSessions, ExtoHonorsEarlyAndHolidayClosesAndDoesNotTradeBetweenSessi
   EXPECT_EQ(order(s, 1).status, OrderStatus::Filled);
 }
 
+/// SPXW, which trades its curb session until 17:00, beside a SPY call whose options end at 16:15.
+struct CurbAndClosed {
+  ScriptedMarket index, etf;
+  explicit CurbAndClosed(Timestamp time) {
+    etf.contract = *md::parse_osi("SPY261022C00500000");
+    index.time = etf.time = time;
+  }
+  void seed(TradingSession& s) const { index.seed(s); etf.seed(s, "4.90", "5.00"); }
+  /// The ETF's last quotes, which stay current once its options have stopped trading.
+  void last_quotes(TradingSession& s) {
+    tick(s, index, at(kTuesday, 16, 14) + 50 * md::kNanosPerSecond);
+    tick(s, etf, index.time, "4.90", "5.00");
+  }
+};
+
+TEST(TradingSessions, AnExtoOrderWhoseDateHasNoSessionLeftIsRefused) {
+  for (const bool revised : {true, false}) {
+    CurbAndClosed f(at(kTuesday, 16, 10));
+    TradingSession s(roomy(), f.index.time);
+    s.set_revised_closes(revised);
+    f.seed(s);
+    f.last_quotes(s);
+    const auto late = at(kTuesday, 16, 20);
+    tick(s, f.index, late);
+    auto limit = f.etf.limit("limit", 1, "4.00", Side::Buy, TimeInForce::Exto);
+    auto armed = limit;
+    armed.client_order_id = "armed";
+    armed.trigger = Trigger{TriggerSource::Underlying, TriggerDirection::AtOrBelow, m("490")};
+    for (const auto& request : {limit, armed}) {
+      if (!revised) {
+        EXPECT_THROW(s.submit(request, late), TradingError);
+        continue;
+      }
+      const auto refused = s.submit(request, late);
+      EXPECT_EQ(refused.decision.code, Reason::SESSION_CLOSED);
+      ASSERT_TRUE(refused.order_id);
+      EXPECT_EQ(order(s, *refused.order_id).status, OrderStatus::Rejected);
+      EXPECT_EQ(order(s, *refused.order_id).ended_at, late);
+    }
+    EXPECT_EQ(s.snapshot()->recent_orders.size(), revised ? 2U : 0U);
+    // The index series still has its curb session, and from 17:00 the ETF has the next date's.
+    EXPECT_TRUE(s.submit(f.index.limit("curb", 1, "4.00", Side::Buy, TimeInForce::Exto), late).decision.ok());
+    f.etf.time = at(kWednesday, 9, 40);
+    tick(s, f.etf, f.etf.time, "4.90", "5.00");
+    EXPECT_TRUE(s.submit(f.etf.limit("next day", 1, "4.00", Side::Buy, TimeInForce::Exto), f.etf.time).decision.ok());
+  }
+}
+
+TEST(TradingSessions, AChainedOrderWhoseMarketHasClosedIsItsOwnRejectedOrder) {
+  for (const bool revised : {true, false}) {
+    CurbAndClosed f(at(kTuesday, 16, 10));
+    TradingSession s(roomy(), f.index.time);
+    s.set_revised_closes(revised);
+    f.seed(s);
+    auto parent = f.index.limit("parent", 1, "4.10", Side::Buy, TimeInForce::Exto);
+    parent.then = {f.etf.limit("", 1, "5.00", Side::Buy, TimeInForce::Exto)};
+    ASSERT_TRUE(s.submit(parent, f.index.time).decision.ok());
+    f.last_quotes(s);
+    // In the curb session the parent's quote comes to it; its next order has nowhere to work.
+    f.index.time = at(kTuesday, 16, 20);
+    ++f.index.observation;
+    const auto fill = [&] { return s.on_quotes({f.index.quote("4.00", "4.10")}, {f.index.valuation()}, f.index.time); };
+    if (!revised) {
+      EXPECT_THROW(fill(), TradingError);
+      EXPECT_TRUE(s.snapshot()->positions.empty());  // the whole batch is lost, and so is the fill
+      continue;
+    }
+    ASSERT_TRUE(fill().decision.ok());
+    ASSERT_EQ(s.snapshot()->recent_orders.size(), 2U);
+    EXPECT_EQ(order(s, 1).status, OrderStatus::Filled);
+    EXPECT_EQ(order(s, 1).chained, 2U);
+    EXPECT_EQ(order(s, 2).request.client_order_id, "parent:then");
+    EXPECT_EQ(order(s, 2).status, OrderStatus::Rejected);
+    EXPECT_EQ(order(s, 2).reason.code, Reason::SESSION_CLOSED);
+    EXPECT_EQ(order(s, 2).chained_from, 1U);
+    // Later batches have nothing left to place.
+    tick(s, f.index, at(kTuesday, 16, 21));
+    EXPECT_EQ(s.snapshot()->recent_orders.size(), 2U);
+    // A pair whose other order has no session left is refused whole, even when the first
+    // could fill at once.
+    auto pair = f.index.limit("pair", 1, "4.20", Side::Buy, TimeInForce::Exto);
+    pair.oco = {f.etf.limit("", 1, "5.00", Side::Buy, TimeInForce::Exto)};
+    const auto refused = s.submit(pair, f.index.time);
+    EXPECT_EQ(refused.decision.code, Reason::SESSION_CLOSED);
+    EXPECT_NE(refused.decision.message.find("The order that cancels it"), std::string::npos);
+    ASSERT_EQ(s.snapshot()->recent_orders.size(), 3U);
+    EXPECT_EQ(order(s, 3).status, OrderStatus::Rejected);
+    EXPECT_EQ(s.snapshot()->positions.at(0).position.quantity, 1);
+  }
+}
+
+TEST(TradingSessions, ARefusedFlattenCloseRecordsWhenItEnded) {
+  for (const bool revised : {true, false}) {
+    CurbAndClosed f(at(kTuesday, 15, 0));
+    TradingSession s(roomy(), f.index.time);
+    s.set_revised_closes(revised);
+    f.seed(s);
+    ASSERT_TRUE(s.submit(f.index.market("index"), f.index.time).decision.ok());
+    ASSERT_TRUE(s.submit(f.etf.market("etf"), f.etf.time).decision.ok());
+    const auto late = at(kTuesday, 16, 30);
+    tick(s, f.index, late);
+    ASSERT_TRUE(s.close_positions({}, late, {}, {true, 0}).decision.ok());
+    const auto& orders = s.snapshot()->recent_orders;
+    const auto refused = std::find_if(orders.begin(), orders.end(), [](const Order& o) { return o.status == OrderStatus::Rejected; });
+    ASSERT_NE(refused, orders.end());
+    EXPECT_EQ(refused->request.symbol, f.etf.symbol());
+    EXPECT_EQ(refused->reason.code, Reason::SESSION_CLOSED);
+    EXPECT_EQ(refused->ended_at, revised ? late : 0);
+  }
+}
+
 }  // namespace
 }  // namespace openport::trading

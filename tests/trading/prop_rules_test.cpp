@@ -3,7 +3,10 @@
 #include <filesystem>
 #include <functional>
 #include <gtest/gtest.h>
+#include <map>
 #include <nlohmann/json.hpp>
+#include <random>
+#include <set>
 
 #include "openport/md/time.hpp"
 #include "support/scripted_market.hpp"
@@ -897,6 +900,215 @@ TEST(PropRules, ChallengeEconomicsWeighsPassOddsCostsAndThePayout) {
   EXPECT_DOUBLE_EQ(two.expected_value, 0.75 * (0.5 * 1000 - 200) - 100);
   EXPECT_FALSE(challenge_economics({{"eval", 0.9, m("1000"), {}, 1}}, 0.1, m("100")).break_even_pass);
   EXPECT_THROW(static_cast<void>(challenge_economics({}, 0.5, m("1"))), std::invalid_argument);
+}
+
+TEST(PropRules, AnOpenLossFlattenTakesTheOrdersThatWouldHaveClosedTheTrade) {
+  for (const bool revised : {true, false}) {
+    ScriptedMarket f;
+    TradingSession s(config(open_loss(OpenLossAction::Flatten)), f.time);
+    s.set_revised_closes(revised);
+    f.seed(s);
+    ASSERT_TRUE(s.submit(f.market("open", 5), f.time).decision.ok());
+    // A target for the whole position and a stop below it, neither linked to the other.
+    const auto target = f.limit("target", 5, "4.60", Side::Sell, TimeInForce::Gtc);
+    ASSERT_TRUE(s.submit(target, f.time).decision.ok());
+    auto stop = f.market("stop", 5, Side::Sell);
+    stop.trigger = Trigger{TriggerSource::Option, TriggerDirection::AtOrBelow, m("3.00")};
+    ASSERT_TRUE(s.submit(stop, f.time).decision.ok());
+    // The bid takes two of the five: both orders keep to the three left.
+    f.next();
+    s.on_quotes({f.quote("3.40", "3.60", 2)}, {f.valuation()}, f.time);
+    ASSERT_EQ(s.snapshot()->positions.at(0).position.quantity, 3);
+    for (const std::size_t i : {1U, 2U}) {
+      const auto kept = s.snapshot()->recent_orders.at(i);
+      EXPECT_TRUE(kept.open());
+      EXPECT_EQ(kept.remaining(), revised ? 3 : 5);
+    }
+    const auto retried = s.submit(target, f.time);
+    EXPECT_TRUE(retried.replayed);
+    EXPECT_TRUE(retried.decision.ok()) << retried.decision.message;
+    // The next quote closes the rest, and they end with it.
+    quote(s, f, "3.40", "3.60");
+    ASSERT_TRUE(s.snapshot()->positions.empty());
+    for (const std::size_t i : {1U, 2U}) {
+      const auto ended = s.snapshot()->recent_orders.at(i);
+      EXPECT_EQ(ended.open(), !revised);
+      if (revised) { EXPECT_EQ(ended.reason.code, Reason::POSITION_CLOSED); }
+    }
+    quote(s, f, "4.70", "4.90");
+    EXPECT_EQ(s.snapshot()->positions.empty(), revised);  // before driver 14 the target sold five naked calls
+  }
+}
+
+/// A closing order's fills must reduce what is held. Walks the fills in order, with the
+/// contracts that settlements, exercises and assignments took between them.
+int closes_that_opened(const TradingSnapshot& s, const std::set<OrderId>& closes, const std::set<OrderId>& share_closes) {
+  int opened = 0;
+  std::map<std::string, Quantity> held;
+  std::size_t closure = 0;
+  const auto close_until = [&](std::uint64_t fills) {
+    for (; closure < s.closures.size() && s.closures[closure].after_fill <= fills; ++closure)
+      held[s.closures[closure].symbol] -= s.closures[closure].quantity;
+  };
+  const auto trade = [&](Quantity& position, Quantity quantity, bool close) {
+    if (close && (position == 0 || (position > 0) == (quantity > 0) || std::abs(quantity) > std::abs(position))) ++opened;
+    position += quantity;
+  };
+  for (std::size_t i = 0; i < s.recent_fills.size(); ++i) {
+    close_until(i);
+    const auto& fill = s.recent_fills[i];
+    trade(held[fill.symbol], fill.side == Side::Buy ? fill.quantity : -fill.quantity, closes.contains(fill.order_id));
+  }
+  Quantity shares = 0;
+  for (const auto& fill : s.stock_fills)
+    trade(shares, fill.shares, share_closes.contains(fill.stock_order) ||
+              (fill.stock_order != 0 && s.stock_orders.at(static_cast<std::size_t>(fill.stock_order - 1)).exit()));
+  return opened;
+}
+
+TEST(PropRules, AnOrderThatOnlyClosesNeverOpensHoweverItsPositionEnds) {
+  const std::vector<md::OptionContract> contracts{*md::parse_osi("SPY261022C00500000"), *md::parse_osi("SPY261022P00500000")};
+  int opened_before = 0, exercises = 0, assignments = 0, rule_closes = 0, orders_ended = 0;
+  for (unsigned seed = 0; seed < 80; ++seed) {
+    for (const bool revised : {true, false}) {
+      std::mt19937 random(seed);
+      const auto pick = [&](int n) { return static_cast<int>(random() % static_cast<unsigned>(n)); };
+      AccountRules rules;
+      rules.max_drawdown = m("90000");
+      if (seed % 4 == 0) rules.flat_time = 15 * 60;
+      if (seed % 4 == 1) {
+        rules.daily_loss_limit = m("900");
+        rules.daily_loss_action = BreachAction::Lock;
+      } else {
+        rules.open_loss_cap = OpenLossCap{OpenLossBasis::Amount, m("400"), 0, OpenLossAction::Flatten};
+      }
+      auto c = config(rules);
+      c.initial_cash = m("1000000");
+      c.limits.max_daily_loss = m("1000000");
+      auto time = md::new_york_to_utc({2026, 9, 21}, 9, 45);
+      TradingSession s(c, time);
+      s.set_revised_closes(revised);
+      for (const auto& contract : contracts) ASSERT_TRUE(s.define(contract, time).decision.ok());
+      double spot = 500;
+      std::uint64_t observation = 0;
+      std::map<std::string, double> bid;
+      const auto tick = [&] {
+        std::vector<QuoteObservation> quotes;
+        std::vector<Valuation> values;
+        for (const auto& contract : contracts) {
+          const bool is_call = contract.type == pricing::OptionType::Call;
+          // Sometimes below its exercise value, which gets a short assigned overnight.
+          const double value = std::max(is_call ? spot - 500 : 500 - spot, 0.0) + 0.5 * pick(4) - 0.6;
+          bid[contract.osi_symbol()] = std::max(0.05, value);
+          const auto low = Money::from_micros(static_cast<std::int64_t>(std::lround(bid[contract.osi_symbol()] * 100)) * 10'000);
+          const Quantity size = 1 + pick(6);
+          quotes.push_back({contract.osi_symbol(), ++observation, time, low, low + m("0.10"), size, size});
+          values.push_back({contract.osi_symbol(), time, is_call ? 0.5 : -0.5, 0.02, 0.5, -0.05, spot, spot, 0.99,
+                            md::years_between(time, contract.expiry_time()), 0.2, true});
+        }
+        s.on_quotes(quotes, values, time, {{"SPY", time, Money::from_double(spot)}});
+      };
+      std::set<OrderId> closes, share_closes;
+      int id = 0;
+      const auto name = [&] { return "o" + std::to_string(++id); };
+      const auto at = [&](double value) { return Money::from_micros(static_cast<std::int64_t>(std::lround(std::max(0.05, value) * 100)) * 10'000); };
+      tick();
+      for (md::Date day{2026, 9, 21}; day.day <= 25; ++day.day) {
+        for (int step = 0; step < 14; ++step) {
+          time = md::new_york_to_utc(day, 9, 45) + step * 27 * md::kNanosPerMinute;
+          spot = std::round((spot + 0.5 * (pick(17) - 8)) * 100) / 100;
+          tick();
+          const auto now = s.snapshot();
+          for (const auto& contract : contracts) {
+            const auto symbol = contract.osi_symbol();
+            Quantity position = 0;
+            for (const auto& p : now->positions) if (p.position.contract.osi_symbol() == symbol) position = p.position.quantity;
+            const bool working = std::any_of(now->open_orders.begin(), now->open_orders.end(),
+                                             [&](const Order& o) { return o.request.symbol == symbol; });
+            OrderRequest request;
+            request.client_order_id = name();
+            request.symbol = symbol;
+            if (position == 0 && !working && pick(3) == 0) {
+              request.side = pick(2) == 0 ? Side::Buy : Side::Sell;
+              request.type = OrderType::Market;
+              request.tif = TimeInForce::Ioc;
+              request.quantity = 1 + pick(5);
+              s.submit(request, time);
+            } else if (position != 0 && !working && pick(2) == 0) {
+              // The only order of the trader's that closes it: a target, a stop or both.
+              const bool sell = position > 0;
+              request.side = sell ? Side::Sell : Side::Buy;
+              request.type = OrderType::Limit;
+              request.tif = TimeInForce::Gtc;
+              request.quantity = 1 + pick(static_cast<int>(std::abs(position)));
+              request.limit_price = at(bid[symbol] + (sell ? 1.5 : -1.5));
+              auto stop = request;
+              stop.client_order_id.clear();
+              stop.type = OrderType::Market;
+              stop.tif = TimeInForce::Ioc;
+              stop.limit_price.reset();
+              stop.trigger = Trigger{TriggerSource::Option, sell ? TriggerDirection::AtOrBelow : TriggerDirection::AtOrAbove,
+                                     at(bid[symbol] + (sell ? -2.0 : 2.0))};
+              if (pick(3) == 0) request.oco = {stop};
+              const auto placed = s.submit(request, time);
+              if (placed.order_id) {
+                closes.insert(*placed.order_id);
+                if (const auto other = s.snapshot()->recent_orders.at(static_cast<std::size_t>(*placed.order_id - 1)).oco) closes.insert(other);
+              }
+            } else if (position > 0 && pick(5) == 0) {
+              exercises += s.exercise(symbol, 1 + pick(static_cast<int>(position)), time).decision.ok() ? 1 : 0;
+            }
+          }
+          const auto shares_now = s.snapshot();
+          const auto shares = shares_now->stocks.empty() ? Quantity{0} : shares_now->stocks[0].position.shares;
+          const bool working = std::any_of(shares_now->stock_orders.begin(), shares_now->stock_orders.end(),
+                                           [](const StockOrder& o) { return o.open(); });
+          StockOrderRequest request;
+          request.client_order_id = name();
+          request.symbol = "SPY";
+          if (shares == 0 && !working && pick(3) == 0) {
+            const bool buy = pick(2) == 0;
+            request.side = buy ? Side::Buy : Side::Sell;
+            request.type = StockOrderType::Market;
+            request.shares = 100 * (1 + pick(3));
+            if (pick(2) == 0) request.stop_loss = at(spot + (buy ? -3 : 3));
+            if (pick(2) == 0) request.take_profit = at(spot + (buy ? 3 : -3));
+            s.submit_stock_order(request, time);
+          } else if (shares != 0 && !working && pick(2) == 0) {
+            const bool sell = shares > 0;
+            request.side = sell ? Side::Sell : Side::Buy;
+            request.type = StockOrderType::Limit;
+            request.tif = TimeInForce::Gtc;
+            request.shares = 100 * (1 + pick(static_cast<int>(std::abs(shares) / 100)));
+            request.limit_price = at(spot + (sell ? 4 : -4));
+            const auto placed = s.submit_stock_order(request, time);
+            if (placed.order_id) share_closes.insert(*placed.order_id);
+          }
+        }
+        time = md::new_york_to_utc(day, 15, 59, 50);
+        tick();
+        s.roll_day(md::new_york_to_utc(day, 17, 1));
+      }
+      const auto end = s.snapshot();
+      const auto opened = closes_that_opened(*end, closes, share_closes);
+      if (!revised) {
+        opened_before += opened;
+        continue;
+      }
+      EXPECT_EQ(opened, 0) << "seed " << seed;
+      for (const auto& closure : end->closures) assignments += closure.kind == ClosureKind::Assignment ? 1 : 0;
+      for (const auto& o : end->recent_orders) {
+        rule_closes += o.system && o.status == OrderStatus::Filled ? 1 : 0;
+        orders_ended += closes.contains(o.id) && o.reason.code == Reason::POSITION_CLOSED ? 1 : 0;
+      }
+    }
+  }
+  // The runs reached what they are about, and the rules before driver 14 fail the check.
+  EXPECT_GT(exercises, 10);
+  EXPECT_GT(assignments, 10);
+  EXPECT_GT(rule_closes, 10);
+  EXPECT_GT(orders_ended, 10);
+  EXPECT_GT(opened_before, 10);
 }
 
 }  // namespace

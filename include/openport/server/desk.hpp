@@ -40,7 +40,7 @@ struct OpeningQuotation {
 /// the driver it recorded, so its fills and hashes reproduce. A new driver raises this
 /// and adds its option to the table set_replay_driver and replay_driver read
 /// (desk.cpp), and nothing else.
-inline constexpr int kReplayDriver = 13;
+inline constexpr int kReplayDriver = 14;
 
 /// Single-owner market-to-account kernel. The caller supplies both clocks and
 /// drain boundaries; this class has no threads, queue, HTTP or clock reads.
@@ -105,6 +105,9 @@ class Desk {
     /// Driver 13 gives the exact margin allocation a few milliseconds' work, its
     /// exact checks counted with its pivots, before the bounded allocator answers.
     bool revised_margin_budget = true;
+    /// Driver 14 makes closing orders and share exits follow the position they close,
+    /// and corrects the payout cap, floor warning and settlement fee attribution.
+    bool revised_closes = true;
     /// Optional run-start capability. Absent on older runs, preserving their fills.
     bool opening_rule_checks = true;
     /// Optional run-start capability: older runs journal the entire input maps.
@@ -202,6 +205,11 @@ class Desk {
     std::shared_ptr<trading::Journal> journal;
     bool archived = false;
     std::optional<AccountDamage> damaged = {};
+    /// `failure` is one market batch's: its transaction changed nothing and the journal
+    /// is sound, so the next batch is tried and a good one clears it.
+    bool retry = false;
+    /// Whether market batches still reach it.
+    [[nodiscard]] bool live() const { return !archived && session && (failure.empty() || retry); }
   };
   PaperAccount* find_account(std::string_view id);
   void create_account(const TradingCommand& command, TradingReply& reply);

@@ -882,6 +882,38 @@ TEST(TradingConditional, AChainedOrderIsCheckedWhenPlacedAndAnUnfilledOrderPlace
   EXPECT_EQ(order(s, resting).chained, 0U);
 }
 
+TEST(TradingConditional, AChainedOrderThatCannotBeCheckedLeavesTheFillThatPlacedItStanding) {
+  for (const bool revised : {true, false}) {
+    ScriptedMarket f;
+    TradingSession s(roomy(), f.time);
+    s.set_revised_closes(revised);
+    f.seed(s);
+    // Its trail carries the level past what money can count, which only placing it finds out.
+    auto next = f.market("");
+    next.trigger = trigger(TriggerSource::Underlying, TriggerDirection::AtOrAbove, "5005");
+    next.trigger->trail = Trail{TrailUnit::Amount, m("9223372036854")};
+    ASSERT_TRUE(s.submit(then(f.limit("entry", 1, "4.00"), next), f.time).decision.ok());
+    f.next();
+    const auto fill = [&] { return s.on_quotes({f.quote("3.80", "4.00")}, {f.valuation()}, f.time); };
+    if (!revised) {
+      EXPECT_THROW(fill(), TradingError);
+      EXPECT_TRUE(s.snapshot()->positions.empty());
+      continue;
+    }
+    ASSERT_TRUE(fill().decision.ok());
+    ASSERT_EQ(s.snapshot()->recent_orders.size(), 2U);
+    EXPECT_EQ(order(s, 1).status, OrderStatus::Filled);
+    EXPECT_EQ(order(s, 1).chained, 2U);
+    EXPECT_EQ(order(s, 2).request.client_order_id, "entry:then");
+    EXPECT_EQ(order(s, 2).status, OrderStatus::Rejected);
+    EXPECT_EQ(order(s, 2).reason.code, Reason::ARITHMETIC_OVERFLOW);
+    EXPECT_EQ(order(s, 2).ended_at, f.time);
+    EXPECT_EQ(order(s, 2).chained_from, 1U);
+    ASSERT_EQ(s.snapshot()->positions.size(), 1U);
+    EXPECT_EQ(s.snapshot()->positions.front().position.quantity, 1);
+  }
+}
+
 TEST(TradingConditional, TwoOrdersThatCancelEachOtherEndOnTheFirstFill) {
   for (const bool breakout : {false, true}) {
     ScriptedMarket f;

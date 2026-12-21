@@ -19,14 +19,34 @@ SettlementRecord settlement_record(const Position& position, Money value, Money 
   const auto proceeds = (intrinsic * 100) * position.quantity;
   return {position.contract, value, time, position.quantity, proceeds - fee, proceeds - position.basis, fee, std::move(source)};
 }
+namespace {
+constexpr const char* kNoSessionLeft = "No remaining session for this trading date";
+/// When the trading date's last session in `root` ends: its regular session, or the
+/// curb session that follows it. Invalid once none is left after `time`.
+Timestamp last_session_end(const std::string& root, Timestamp time) {
+  const auto current = md::trading_session(root, time);
+  const auto date = current.name == "global" ? md::new_york_time(current.end).date : md::trading_date(time);
+  const auto noon = md::new_york_to_utc(date, 12, 0);
+  const auto regular_session = md::trading_session(root, noon);
+  auto end = regular_session.open ? regular_session.end : current.end;
+  const auto curb = md::trading_session(root, end);
+  if (curb.open && curb.name == "curb") end = curb.end;
+  return end <= time ? md::kInvalidTimestamp : end;
+}
+}  // namespace
 /// Whether the contract trades now, and the order with it: every order in the
 /// regular session; plain limit orders in the overnight (global) and curb sessions.
 /// Persistent limits and stops can wait between sessions. EXTO/GTC_EXTO triggers
 /// and brackets execute as simulator-managed limits outside regular hours. Legacy
-/// protection and GTC/GTD limits wait for the regular session.
-Decision session_check(const md::OptionContract& c, Timestamp time, const OrderRequest& r) {
+/// protection and GTC/GTD limits wait for the regular session. An EXTO order needs a
+/// session left to end with: SPY options have none from 16:15 to 17:00, when SPXW still
+/// trades (driver 14; replay drivers 1-13 threw as the order was placed).
+Decision session_check(const State& s, const md::OptionContract& c, const OrderRequest& r) {
+  const auto time = s.time;
   if (time >= c.last_trade_time())
     return failure(Reason::SESSION_CLOSED, "AM-settled series stop trading at the regular close before expiry");
+  if (s.revised_closes && r.tif == TimeInForce::Exto && last_session_end(c.root, time) == md::kInvalidTimestamp)
+    return failure(Reason::SESSION_CLOSED, kNoSessionLeft);
   if ((r.type == OrderType::Limit && (good_until(r) || extended(r))) ||
       (r.trigger && (r.tif == TimeInForce::GtcExto || r.tif == TimeInForce::Gtd)) || r.exits_only) return {};
   const auto session = md::trading_session(c.root, time);
@@ -62,16 +82,8 @@ Timestamp order_end(const State& s, const OrderRequest& r, Timestamp time) {
   if (r.tif == TimeInForce::Gtd) return std::min(expiry, *r.good_till);
   if (good_until(r)) return expiry;
   if (r.tif != TimeInForce::Exto) return day_deadline(s, r, time);
-  const auto& root = s.contracts.at(order_symbols(r).front()).root;
-  const auto current = md::trading_session(root, time);
-  const auto date = current.name == "global" ? md::new_york_time(current.end).date : md::trading_date(time);
-  const auto noon = md::new_york_to_utc(date, 12, 0);
-  const auto regular_session = md::trading_session(root, noon);
-  auto end = regular_session.open ? regular_session.end : current.end;
-  const auto curb = md::trading_session(root, end);
-  if (curb.open && curb.name == "curb") end = curb.end;
-  if (end == md::kInvalidTimestamp || end <= time)
-    throw TradingError(Reason::SESSION_CLOSED, "No remaining session for this trading date");
+  const auto end = last_session_end(s.contracts.at(order_symbols(r).front()).root, time);
+  if (end == md::kInvalidTimestamp) throw TradingError(Reason::SESSION_CLOSED, kNoSessionLeft);
   return std::min(expiry, end);
 }
 Timestamp halt_end(const State& s, const std::string& underlying) {

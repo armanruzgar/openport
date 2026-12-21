@@ -1106,7 +1106,7 @@ be active, stopped or finished; its journal is kept. State and history carry the
 optional `restarted_from:{id,at}`. See [restarting a drill](scenarios.md#restarting-a-drill-with-its-commands)
 for time bounds and refusal conditions. Ordinary starts and playback controls keep
 their existing journal bytes; restart creates a byte-identical prefix on the current
-driver (13).
+driver (14).
 
 ### Verifying a run
 
@@ -1270,6 +1270,16 @@ allocator answers ([margin allocation](margin-allocation.md)). Drivers 1–12 al
 of milliseconds on every solve; a book that needs more than the new budget now gets
 the bounded allocator's requirement. Runs recorded with drivers 1–12 verify as they
 were recorded; they can no longer be resumed or restarted.
+
+Driver 14 makes closing orders follow the position they close. When a rule, an exercise,
+an early assignment or a share delivery reduces a position, the resting orders that only
+closed it shrink with it or end with `POSITION_CLOSED`, and a share bracket's exits do the
+same as soon as its shares are reduced, so none of them opens a position later. An EXTO
+order whose product has no session left on its trading date is refused, a chained order
+that cannot be placed is its own rejected order, a market batch an account cannot apply
+stops it only until one succeeds, and working share orders block a payout
+([paper trading](paper-trading.md)). Runs recorded with drivers 1–13 verify as they were
+recorded; they can no longer be resumed or restarted.
 
 Authored-halt decisions use New York time, or say "for the rest
 of the day" when the halt reaches the regular close (including early closes).

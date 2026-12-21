@@ -3807,6 +3807,7 @@ TEST(Desk, EveryReplayDriverRoundTripsThroughItsOptions) {
     EXPECT_EQ(options.revised_lifecycle, driver >= 11) << driver;
     EXPECT_EQ(options.revised_share_attempts, driver >= 12) << driver;
     EXPECT_EQ(options.revised_margin_budget, driver >= 13) << driver;
+    EXPECT_EQ(options.revised_closes, driver >= 14) << driver;
   }
   server::Desk::Options current;
   EXPECT_EQ(server::replay_driver(current), server::kReplayDriver);
@@ -3815,6 +3816,77 @@ TEST(Desk, EveryReplayDriverRoundTripsThroughItsOptions) {
   EXPECT_EQ(server::replay_driver(current), 2);
   for (const int unknown : {0, -1, server::kReplayDriver + 1}) {
     EXPECT_THROW(server::set_replay_driver(current, unknown), std::invalid_argument) << unknown;
+  }
+}
+
+TEST(Desk, AChainedOrderItsMarketCannotTakeLeavesTheAccountTrading) {
+  test::ScriptedMarket index, etf;
+  etf.contract = *md::parse_osi("SPY261022C00500000");
+  index.time = etf.time = md::new_york_to_utc({2026, 9, 22}, 16, 10);
+  server::Desk::Options options;
+  options.analytics.fallback_rate = 0;
+  options.paper.limits.aggregate = {1e12, 1e12};
+  options.paper.limits.per_underlying = {1e12, 1e12};
+  server::Desk desk("test", {}, {{"SPX", "SPY"}}, options);
+  desk.start_trading();
+  auto batch = market_batch(index, etf, 4.4, 4.9, 5.0);
+  batch.push_back(md::UnderlyingQuote{"SPY", etf.time, 500, 500, 500});
+  batch.push_back(md::SnapshotComplete{"SPY", etf.time});
+  desk.replay_batch(batch, index.time);
+  server::TradingCommand parent;
+  parent.order = index.limit("parent", 1, "4.10", trading::Side::Buy, trading::TimeInForce::Exto);
+  parent.order.then = {etf.limit("", 1, "5.00", trading::Side::Buy, trading::TimeInForce::Exto)};
+  ASSERT_TRUE(command(desk, parent, index.time, index.time).decision.ok());
+  // SPXW's curb session fills the parent after SPY's options have closed for the date.
+  index.time = md::new_york_to_utc({2026, 9, 22}, 16, 20);
+  desk.replay_batch(market_batch(index, 4.1), index.time);
+  EXPECT_TRUE(desk.trading_status().enabled) << desk.trading_status().reason;
+  const auto& orders = desk.trading_view()->snapshot->recent_orders;
+  ASSERT_EQ(orders.size(), 2U);
+  EXPECT_EQ(orders[0].status, trading::OrderStatus::Filled);
+  EXPECT_EQ(orders[1].status, trading::OrderStatus::Rejected);
+  EXPECT_EQ(orders[1].reason.code, trading::Reason::SESSION_CLOSED);
+  EXPECT_EQ(orders[1].chained_from, orders[0].id);
+}
+
+TEST(Desk, ABatchAnAccountCannotApplyStopsItOnlyUntilOneSucceeds) {
+  for (const bool revised : {true, false}) {
+    test::ScriptedMarket market;
+    server::Desk::Options options;
+    options.revised_closes = revised;
+    options.analytics.fallback_rate = 0;
+    options.paper.initial_cash = Money::parse("1000000");
+    options.paper.limits.aggregate = {1e12, 1e12};
+    options.paper.limits.per_underlying = {1e12, 1e12};
+    server::Desk desk("test", {}, {{"SPX", "SPY"}}, options);
+    desk.start_trading();
+    const auto price = [&](double value) {
+      market.next();
+      desk.replay_batch({md::UnderlyingQuote{"SPY", market.time, value, value, value}, md::SnapshotComplete{"SPY", market.time}}, market.time);
+    };
+    price(500);
+    server::TradingCommand buy;
+    buy.kind = server::TradingCommand::Kind::TradeStock;
+    buy.symbol = "SPY";
+    buy.quantity = 1000;
+    ASSERT_TRUE(command(desk, buy, market.time, market.time).decision.ok());
+    const auto before = desk.trading_view()->snapshot;
+    // 1,000 shares at ten billion dollars are more than an account can count.
+    price(1e10);
+    EXPECT_FALSE(desk.trading_status().enabled);
+    EXPECT_TRUE(desk.trading_status().reason.starts_with("ARITHMETIC_OVERFLOW: ")) << desk.trading_status().reason;
+    EXPECT_EQ(desk.trading_view()->snapshot->account_version, before->account_version);
+    buy.quantity = 1;
+    EXPECT_EQ(command(desk, buy, market.time, market.time).error_code, "TRADING_UNAVAILABLE");
+    // The next good price is applied, and the account trades on from where it was.
+    price(501);
+    EXPECT_EQ(desk.trading_status().enabled, revised);
+    EXPECT_EQ(desk.trading_status().reason.empty(), revised);
+    EXPECT_EQ(command(desk, buy, market.time, market.time).error_code, revised ? "" : "TRADING_UNAVAILABLE");
+    const auto after = desk.trading_view()->snapshot;
+    ASSERT_EQ(after->stocks.size(), 1U);
+    EXPECT_EQ(after->stocks[0].position.shares, revised ? 1001 : 1000);
+    EXPECT_EQ(after->stocks[0].mark, Money::parse(revised ? "501" : "500"));
   }
 }
 }  // namespace

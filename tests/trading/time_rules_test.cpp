@@ -612,5 +612,33 @@ TEST(TimeRules, FlatTimeValidationAndDayBoundary) {
   EXPECT_FALSE(plan_flat_now(rules, 0));
 }
 
+TEST(TimeRules, ARetryOfACloseThatFlatTimeResizedIsAnsweredAsItsFirst) {
+  for (const bool revised : {true, false}) {
+    ScriptedMarket f;
+    auto rules = plan();
+    rules.flat_time = 601;
+    TradingSession s(config(rules), f.time);
+    s.set_revised_closes(revised);
+    f.seed(s);
+    ASSERT_TRUE(s.submit(f.market("held", 5), f.time).decision.ok());
+    const auto target = f.limit("target", 5, "4.60", Side::Sell);
+    ASSERT_TRUE(s.submit(target, f.time).decision.ok());
+    // Two on the bid at flat time: the target shrinks with the position.
+    f.time = md::new_york_to_utc({2026, 9, 22}, 10, 1);
+    ++f.observation;
+    s.on_quotes({f.quote("4.00", "4.20", 2)}, {f.valuation()}, f.time);
+    const auto resized = s.snapshot()->recent_orders.at(1);
+    ASSERT_TRUE(resized.reduce_only);
+    ASSERT_EQ(resized.request.quantity, 3);
+    const auto retried = s.submit(target, f.time);
+    EXPECT_EQ(retried.replayed, revised);
+    EXPECT_EQ(retried.decision.code, revised ? Reason::NONE : Reason::DUPLICATE_CLIENT_ID);
+    EXPECT_EQ(retried.order_id, 2U);
+    auto other = target;
+    other.quantity = 3;
+    EXPECT_EQ(s.submit(other, f.time).decision.code, revised ? Reason::DUPLICATE_CLIENT_ID : Reason::NONE);
+  }
+}
+
 }  // namespace
 }  // namespace openport::trading

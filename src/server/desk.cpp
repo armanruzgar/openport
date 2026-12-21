@@ -208,6 +208,11 @@ FileJournal::Options journal_options(const Desk::Options& desk) {
   return options;
 }
 
+/// Whether `code` is the account's journal failing: its state can no longer be recorded.
+bool journal_failed(Reason code) {
+  return code == Reason::JOURNAL_IO || code == Reason::JOURNAL_CORRUPT || code == Reason::JOURNAL_LOCKED;
+}
+
 /// Account IDs name journal files: lowercase letters, digits and single hyphens.
 bool account_id(std::string_view id) {
   return !id.empty() && id.size() <= 40 && id.front() != '-' && id.back() != '-' &&
@@ -716,6 +721,7 @@ void Desk::start_trading() {
       account.session->set_revised_lifecycle(options_.revised_lifecycle);
       account.session->set_revised_share_attempts(options_.revised_share_attempts);
       account.session->set_revised_margin_budget(options_.revised_margin_budget);
+      account.session->set_revised_closes(options_.revised_closes);
       account.session->set_actor("system");
       account.sampled_snapshot = account.session->snapshot();
     } catch (const TradingError& error) {
@@ -897,6 +903,7 @@ void Desk::create_account(const TradingCommand& c, TradingReply& reply) {
     account.session->set_revised_lifecycle(options_.revised_lifecycle);
     account.session->set_revised_share_attempts(options_.revised_share_attempts);
     account.session->set_revised_margin_budget(options_.revised_margin_budget);
+    account.session->set_revised_closes(options_.revised_closes);
     account.session->set_actor("system");
     account.equity = std::make_unique<EquityStore>(file.string() + ".equity.csv");
   } catch (const TradingError& error) {
@@ -980,7 +987,7 @@ void Desk::manage_account(const TradingCommand& c, TradingReply& reply) {
 
 void Desk::flush_journals() {
   for (auto& account : accounts_) {
-    if (!account.journal || !account.failure.empty()) continue;
+    if (!account.journal || (!account.failure.empty() && !account.retry)) continue;
     try { account.journal->flush(); }
     catch (const std::exception& error) {
       fail_trading(account, std::string("JOURNAL_IO: ") + error.what());
@@ -1171,6 +1178,7 @@ void Desk::publish_trading() {
 void Desk::fail_trading(PaperAccount& account, std::string reason) {
   // Reasons can quote files and parsers, and every status prints them as JSON.
   account.failure = md::utf8_replaced(reason);
+  account.retry = false;
   publish_trading();
 }
 
@@ -1422,7 +1430,7 @@ void Desk::update_trading(const std::vector<md::Event>& batch,
     if (latest != snapshots_.end() && complete->ts >= latest->second) vouched_at_[complete->underlying] = market_time_;
   }
   for (auto& account : accounts_) {
-    if (account.archived || !account.session || !account.failure.empty()) continue;
+    if (!account.live()) continue;
     auto& session = *account.session;
     // An overnight session belongs to the next trading date, so a day ends when the
     // last session of the one before (curb) does, or at the plan's own boundary.
@@ -1745,10 +1753,17 @@ void Desk::update_trading(const std::vector<md::Event>& batch,
       // Otherwise the day rolls over once the marks are complete: after a settlement,
       // or on the new quotes when the finished day's marks were incomplete.
       roll();
+      account.failure.clear();
+      account.retry = false;
     } catch (const TradingError& error) {
+      // The transaction that threw left the account as it was, so one bad batch (a price
+      // whose amounts overflow, say) stops it only until a batch succeeds. Replay
+      // drivers 1-13 stopped it for good, as a failed journal always does.
       account.failure = std::string(to_string(error.code())) + ": " + error.what();
+      account.retry = options_.revised_closes && !journal_failed(error.code());
     } catch (const std::exception& error) {
       account.failure = std::string("TRADING_UNAVAILABLE: ") + error.what();
+      account.retry = false;
     }
   }
   publish_trading();
@@ -2304,8 +2319,7 @@ void Desk::apply_command(PendingCommand& pending, md::Timestamp market_time, md:
       for (auto i = before->stock_fills.size(); i < stock_fills.size(); ++i) reply.stock_fills.push_back(stock_fills[i].id);
     } catch (const TradingError& error) {
       reply.decision = {error.code(), error.what(), {}, {}, {}};
-      if (error.code() == Reason::JOURNAL_IO || error.code() == Reason::JOURNAL_CORRUPT ||
-          error.code() == Reason::JOURNAL_LOCKED) {
+      if (journal_failed(error.code())) {
         fail_trading(*account, std::string(to_string(error.code())) + ": " + error.what());
         reply.error_code = "TRADING_UNAVAILABLE";
       }
@@ -2412,7 +2426,7 @@ bool Desk::affects_trading(const std::vector<md::Event>& batch) const {
     if (prints) printed.insert(id->second);
   };
   for (const auto& account : accounts_) {
-    if (account.archived || !account.session || !account.failure.empty()) continue;
+    if (!account.live()) continue;
     const auto snapshot = account.session->snapshot();
     const bool queue_fills = account.session->config().rules.queue_fills;
     for (const auto& p : snapshot->positions) {
@@ -2552,7 +2566,8 @@ void Desk::replay_restart(const std::string& input) {
 void Desk::resume_failed(const std::string& reason) {
   resume_inputs_.clear();
   for (auto& account : accounts_)
-    if (account.session && account.failure.empty()) fail_trading(account, "JOURNAL_CORRUPT: The run cannot resume: " + reason);
+    if (account.session && (account.failure.empty() || account.retry))
+      fail_trading(account, "JOURNAL_CORRUPT: The run cannot resume: " + reason);
 }
 void Desk::apply_analytics(std::shared_ptr<const analytics::UnderlyingMetrics> result, md::Timestamp time) {
   if (!result || result->as_of != time) throw std::invalid_argument("Analytics time does not match result");
@@ -2563,12 +2578,12 @@ void Desk::apply_analytics(std::shared_ptr<const analytics::UnderlyingMetrics> r
 void Desk::record_input(const std::string& input, const std::string& actor, bool at_account_time) {
   if (options_.run_input.empty()) return;
   for (auto& account : accounts_) {
-    if (!account.session || !account.failure.empty()) continue;
+    if (!account.session || (!account.failure.empty() && !account.retry)) continue;
     account.session->set_actor(actor);
     // At the account's own time the record moves no clock, so no time rule runs
     // before the transactions that follow it.
     try { account.session->record_input(input, at_account_time ? account.session->snapshot()->time : market_time_); }
-    catch (const std::exception& error) { account.failure = error.what(); }
+    catch (const std::exception& error) { account.failure = error.what(); account.retry = false; }
     account.session->set_actor("system");
   }
 }
@@ -2694,6 +2709,7 @@ constexpr bool Desk::Options::* kDriverOptions[] = {
     &Desk::Options::revised_lifecycle,     // 11: order and account upkeep, settlement marks and change histories
     &Desk::Options::revised_share_attempts,  // 12: where each attempt's stock fills start
     &Desk::Options::revised_margin_budget,   // 13: the exact margin allocation's work budget
+    &Desk::Options::revised_closes,          // 14: closing orders and share exits that follow their position
 };
 static_assert(std::size(kDriverOptions) == static_cast<std::size_t>(kReplayDriver - 1), "each driver after the first adds one option");
 }  // namespace

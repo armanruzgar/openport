@@ -106,7 +106,12 @@ the plan as a share trade would: its entry windows and allowed underlyings,
 `require_stop_loss` (no bracket can protect delivered shares, so sell the option
 instead), hedging, `max_trade_risk` (a long's whole value, a short's unbounded loss)
 and the exposure limits all apply. Shares that only reduce a holding, as a put
-exercised against long shares, take none of them.
+exercised against long shares, take none of them. Orders that only closed what the
+exercise uses follow it: a resting sell of the contracts, or a share order that closed
+shares it sold, shrinks to what is left (an option order becomes `reduce_only`) and ends
+with `POSITION_CLOSED` once nothing is, so it never opens a position. Early assignment
+and share delivery at expiry do the same. Runs recorded with replay driver 13 or earlier
+left those orders working.
 
 ### Simulated expiry pin risk
 
@@ -433,8 +438,10 @@ market data" did not say.
 `bracket: {stop_loss?, take_profit?}` places, once the entry fills, a GTC stop at
 `stop_loss` and a limit at `take_profit` for the shares it traded, each the other's
 one-cancels-other; they reserve nothing, only ever reduce, bypass the minimum hold as
-option exits do, shrink to the shares still held and end with `POSITION_CLOSED` once
-those are closed another way. A bracket stop satisfies `require_stop_loss`, so such
+option exits do, shrink to the shares still held as soon as those are reduced and end
+with `POSITION_CLOSED` once they are closed another way, so they never sell shares bought
+later (runs recorded with replay driver 13 or earlier kept their size and looked only at
+the next price). A bracket stop satisfies `require_stop_loss`, so such
 plans can open shares through a bracketed working order, and the plan's trade-risk
 limit then measures the move to the stop rather than the shares' value; that stop
 cannot be cancelled while the shares are held (`STOP_REQUIRED`). `oco` places
@@ -452,7 +459,9 @@ earlier attempt's ID answered as a retry, a refused partner's retry as other ter
 OCO pair's partner checked and reserved as a second sale, and any print reaching a stop.
 `POST /api/stocks/orders/preview` runs the order on a private copy and reports the
 account after, its reservation included. Cancel-all (for all or the symbol) and
-account resets cancel share orders; flatten leaves them. Cancel-all names those it
+account resets cancel share orders; flatten leaves all but bracket exits, while a rule
+that closes the shares (a locked day, the open-loss cap) shrinks or ends the orders that
+closed them with `POSITION_CLOSED`. Cancel-all names those it
 ended in `cancelled_stock_orders`, and the terminal's **Cancel all** on the Orders
 page counts them with the option orders. A buy-write (shares and a short call at one net price) is
 not offered: the order book has no mixed share-and-option instrument, so the
@@ -925,7 +934,8 @@ curb and overnight sessions with fresh data, but rest until regular hours.
 **EXTO** trades all product sessions of its trading date, ending at the last session
 close (normally 17:00 ET for these index products, the regular close on early-close
 days). An EXTO placed at 21:00 ET belongs to the following trading date and survives
-its 09:25 overnight close. **GTC_EXTO** works every product session until contract
+its 09:25 overnight close; one whose product has no session left on its trading date (an
+ETF option's between 16:15 and 17:00 ET) is refused with `SESSION_CLOSED`. **GTC_EXTO** works every product session until contract
 last trade or account auto-close. **GTD** works regular hours until an explicit
 `good_till` ISO timestamp with `Z` or a UTC offset, strictly in the future and at
 most 366 days from acceptance, measured on market time. It cancels with `GTD_END`
@@ -1196,7 +1206,8 @@ without `client_order_id` (it takes the order's own with a suffix) or `exits_onl
   buying power in full while both are open, since they may differ.
 - `then`, one-triggers-other: placed as `<client_order_id>:then` once the order fills
   completely, at that market time, by the same actor and with every check a new order
-  takes then; a refusal is recorded as its own rejected order. An order that ends any
+  takes then; a refusal, or an error in checking it, is recorded as its own rejected
+  order and leaves the fill that placed it standing. An order that ends any
   other way (cancelled, expired, or with only part filled) places nothing. Staged
   scale-ins and a target placed only after the whole entry fills are chains.
 
@@ -2815,7 +2826,9 @@ trade (`system:open_loss:N`, retried on later quotes like any rule close; shares
 fresh price in the regular session) as Flatten closes positions, a short and the long
 that covers it as one two-leg order and other shorts before longs, so no leg is left
 naked, and refuses adding to its legs with `OPEN_LOSS_CAP` while that close is pending,
-even if a partial close or a price recovery brings the remainder below the cap;
+even if a partial close or a price recovery brings the remainder below the cap (your
+own resting orders that closed the trade shrink with it and end with `POSITION_CLOSED`,
+here and in every close a rule makes);
 `block_adds` refuses orders and share trades that add to its legs with `OPEN_LOSS_CAP`
 until an observation finds it back within the cap (reductions always work); and `fail`
 fails the attempt with decision code `OPEN_LOSS_CAP` and liquidates as any decision
@@ -3210,8 +3223,8 @@ the request (`Payout::day`) and later days count toward the next payout.
 number, the qualifying days, profit, the withdrawable share (whole cents), the cap,
 the maximum and the trader's share at the maximum, and `blocked`, the first unmet
 requirement in this order: funded phase (`PAYOUT_UNAVAILABLE`), an active account
-(`PAYOUT_UNAVAILABLE`), no positions or open orders including armed ones
-(`PAYOUT_NOT_ELIGIBLE`), the qualifying days (`PAYOUT_NOT_ELIGIBLE` with actual and
+(`PAYOUT_UNAVAILABLE`), no positions, shares or open orders including armed ones and
+working share orders (`PAYOUT_NOT_ELIGIBLE`), the qualifying days (`PAYOUT_NOT_ELIGIBLE` with actual and
 limit), payout consistency (`PAYOUT_NOT_ELIGIBLE`, actual best-day share in percent,
 null when cycle profit is nonpositive, and limit percent), and a maximum of at least the minimum (`PAYOUT_NOT_ELIGIBLE`). The maximum is
 `min(withdrawable, cap)`; with a locked floor it also leaves equity at least a cent
@@ -4373,7 +4386,10 @@ outcome can be indeterminate after a failed write/sync: **stop trading and recov
 do not retry against the old in-memory account. A custom `Journal` must honor the
 same complete-write or error contract and its chosen durability policy. A deferred
 sync failure also latches `JOURNAL_IO`; the replay account stops trading and reports
-the failure while preserving its last published state. File creation uses restrictive
+the failure while preserving its last published state. A market batch the account cannot
+apply for another reason (a price whose amounts overflow, say) changes nothing in it: the
+account takes no orders, with the reason in its status, until a later batch succeeds
+(runs recorded with replay driver 13 or earlier stopped it for good). File creation uses restrictive
 permissions; the hosting application should durably provision the containing directory.
 
 Recovery verifies the chain and restores **recorded outcomes/state**, including
@@ -4502,7 +4518,7 @@ opening orders and cancels working openings outside the plan window.
 | `ACCOUNT_RESET` | Working order cancelled by a reset |
 | `SCALING_LIMIT` | An increase would exceed the session’s scaling cap on held option contracts, counting working opening orders and every leg; refused at acceptance and cancelled with this code at fill. Shares do not count; reducing orders remain allowed |
 | `INVALID_RULES` | Invalid account-size scaling (evaluation phase, profit/increase percentages outside 1–100, payouts outside 0–100, days outside 1–366 or maximum below starting balance), invalid scaling steps (over 16, first profit not zero, non-increasing profits, decreasing limits or contracts outside 1–10,000), negative rule money, a negative cutoff or one of a day or more, a plan name over 64 bytes or one that names a preset whose balance and rules these are not, payout percentages outside 0-100, consistency limits outside 1-100, or nonpositive caps, a negative payout buffer or buffer_payouts outside 0-100, slippage or impact outside 0-10 ticks, fill latency outside 0-60,000 ms, inside fills outside 0-100%, an unknown margin mode or account type, house margin outside 0-400%, a portfolio vol shock outside 0-50 points, a cash or IRA account without strategy margin and enforced buying power, a funded phase with a profit target, a consistency percentage outside 0-100, minimum days outside 0-366, a day end outside 16:15-24:00, or a floor with two locks, or a static one with any. Trade-entry rule ranges are a contracts held cap of 0–100000, nonnegative risk money and risk percentage 0–100. Malformed margin settings (`margin`, `account_type`, `house_margin_percent`, `pm_vol_shock`) also return 400 `INVALID_RULES`. Other malformed legacy fields, such as fractional ticks, a payout qualifying-day count below one, or payout arrays over 64 entries, return 400 `INVALID_REQUEST` |
-| `OCO_FILLED`, `POSITION_CLOSED` | Bracket sibling cancelled when the other exit filled completely, remaining entry cancelled by an exit fill, or an exit whose held legs closed |
+| `OCO_FILLED`, `POSITION_CLOSED` | Bracket sibling cancelled when the other exit filled completely, remaining entry cancelled by an exit fill, or an exit (or a closing order, once a rule, an exercise or an assignment closed what it would have) whose position closed |
 | `PAYOUT_UNAVAILABLE`, `PAYOUT_NOT_ELIGIBLE`, `INVALID_PAYOUT` | Not a funded, active account; a payout requirement unmet; or an amount that is not whole cents or outside the minimum and maximum |
 | `PLAN_LOCKED` | A locked verification/funded preset was requested without the current prerequisite pass: that preset's own balance and trading rules; restarting the current plan is allowed under its reset terms |
 | `RESET_LIMIT` | HTTP 409: the same-plan reset would exceed `max_resets`; `actual` is the attempted reset count, `limit` is the allowed count. Choose a different plan for a new purchase |

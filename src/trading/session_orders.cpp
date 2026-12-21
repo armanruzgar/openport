@@ -539,6 +539,24 @@ CommandResult place(State& s, OrderRequest request, Timestamp time, const Decisi
       cancel_order(s, open, failure(Reason::OCO_FILLED, "The other order of this pair filled"), events);
   return first;
 }
+namespace {
+/// Places a chained order now. One that cannot even be checked (its amounts overflow,
+/// say) is its own rejected order with that reason, so the fill that placed it and the
+/// batch the fill came in stand (driver 14; under replay drivers 1-13 it threw, which
+/// lost both).
+CommandResult place_next(State& s, OrderRequest request, Events& events) {
+  if (!s.revised_closes) return place(s, std::move(request), s.time, {}, events);
+  const State before = s;
+  const auto recorded = events.size();
+  try {
+    return place(s, request, s.time, {}, events);
+  } catch (const TradingError& error) {
+    s = before;
+    events.erase(events.begin() + static_cast<std::ptrdiff_t>(recorded), events.end());
+    return place(s, std::move(request), s.time, failure(error.code(), error.what()), events);
+  }
+}
+}  // namespace
 /// One-triggers-other: each order that filled completely places the order
 /// chained to it, once, as its own submission by the same actor. It runs after
 /// each command over the orders open when it began and those placed since, so a
@@ -551,7 +569,7 @@ void place_chained(State& s, Events& events) {
     auto next = o.request.then.front();
     next.client_order_id = o.request.client_order_id + ":then";
     s.actor = o.actor;
-    const auto placed = place(s, std::move(next), s.time, {}, events);
+    const auto placed = place_next(s, std::move(next), events);
     s.actor = actor;
     if (!placed.order_id) return;
     s.orders.mut(id - 1).chained = *placed.order_id;

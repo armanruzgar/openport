@@ -451,9 +451,12 @@ void flatten(State& s, const std::string& symbol, std::string_view why, Events& 
 void close_shares(State& s, const std::string& symbol, Quantity shares, StockSource source, Events& events) {
   const auto price = stock_price(s, symbol);
   if (shares == 0 || !price || !md::market_session(s.time).open) return;
+  // Flatten leaves the trader's working share orders; a rule's close ends those left with nothing to close.
+  const auto closes = source == StockSource::Rule ? working_share_closes(s, symbol) : std::vector<OrderId>{};
   trade_shares(s, symbol, -shares, *price, source);
   if (source == StockSource::Trade) count_trade(s);
   event(events, "stock_trade", Json{{"symbol", symbol}, {"shares", -shares}, {"price", *price}});
+  sync_share_orders(s, symbol, closes, events);
 }
 /// All scheduled closes and position-rule liquidations share the manual flatten planner. Only executable
 /// liquidity creates system IOCs; later transactions retry the remaining holdings.

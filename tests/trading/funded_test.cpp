@@ -422,6 +422,35 @@ TEST(TradingFunded, SharesHeldBlockAPayoutAsPositionsDo) {
   EXPECT_TRUE(s.request_payout(m("40"), f.time).decision.ok());
 }
 
+TEST(TradingFunded, WorkingShareOrdersBlockAPayoutAsOptionOrdersDo) {
+  for (const bool revised : {true, false}) {
+    ScriptedMarket f;
+    TradingSession s(config(size_plan()), f.time);
+    s.set_revised_closes(revised);
+    f.seed(s);
+    profit_day(s, f, "200");
+    next_day(s, f, {2026, 9, 23});
+    StockOrderRequest dip;
+    dip.client_order_id = "dip";
+    dip.symbol = "SPY";
+    dip.shares = 1;
+    dip.limit_price = m("90");
+    const auto placed = s.submit_stock_order(dip, f.time, StockPrice{"SPY", f.time, m("100")});
+    ASSERT_TRUE(placed.decision.ok()) << placed.decision.message;
+    EXPECT_FALSE(payout_quote(*s.snapshot(), s.config().rules).flat);
+    if (!revised) {  // replay drivers 1-13 paid out over it
+      EXPECT_TRUE(s.request_payout(m("40"), f.time).decision.ok());
+      continue;
+    }
+    const auto refused = s.request_payout(m("40"), f.time);
+    EXPECT_EQ(refused.decision.code, Reason::PAYOUT_NOT_ELIGIBLE);
+    EXPECT_NE(refused.decision.message.find("working order"), std::string::npos);
+    ASSERT_TRUE(s.cancel_stock_order(*placed.order_id, f.time).decision.ok());
+    EXPECT_TRUE(payout_quote(*s.snapshot(), s.config().rules).flat);
+    EXPECT_TRUE(s.request_payout(m("40"), f.time).decision.ok());
+  }
+}
+
 TEST(TradingFunded, ConsistencyCountsNetDaysIncludingTodayAndRestartsAtThePayoutDay) {
   ScriptedMarket f;
   auto rules = funded("5000");

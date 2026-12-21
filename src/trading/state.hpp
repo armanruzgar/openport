@@ -823,6 +823,7 @@ inline void to_json(Json& j, const StockOrder& o) {
   if (o.take_profit) j["take_profit"] = o.take_profit;
   if (o.stock_fill) j["stock_fill"] = o.stock_fill;
   if (o.filled_shares) { j["filled_shares"] = o.filled_shares; j["fill_price"] = o.fill_price; }
+  if (o.submitted) j["submitted"] = *o.submitted;
 }
 inline void from_json(const Json& j, StockOrder& o) {
   j.at("id").get_to(o.id); j.at("request").get_to(o.request); j.at("status").get_to(o.status);
@@ -832,6 +833,7 @@ inline void from_json(const Json& j, StockOrder& o) {
   added_field(j, "parent", o.parent); added_field(j, "oco", o.oco); added_field(j, "stop_loss", o.stop_loss);
   added_field(j, "take_profit", o.take_profit); added_field(j, "stock_fill", o.stock_fill);
   added_field(j, "filled_shares", o.filled_shares); added_field(j, "fill_price", o.fill_price);
+  added_field(j, "submitted", o.submitted);
 }
 inline void to_json(Json& j, const DividendPayment& d) {
   j = Json{{"symbol", d.symbol}, {"ex_date", d.ex_date}, {"per_share", d.per_share}, {"shares", d.shares},
@@ -1020,6 +1022,9 @@ struct State {
   /// Transient compatibility: false for replay drivers 1–12, whose exact margin
   /// allocation had its older work budget (see set_revised_margin_budget).
   bool revised_margin_budget = true;
+  /// Transient compatibility: false for replay drivers 1–13, whose closing orders could
+  /// outlive the position they closed (see set_revised_closes).
+  bool revised_closes = true;
   std::set<std::string> walked; ///< Transient symbols to match after this transaction's market is in place.
   SessionConfig config;
   Timestamp time = 0;

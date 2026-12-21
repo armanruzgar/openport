@@ -48,7 +48,7 @@ inline bool good_until(const OrderRequest& r) {
 inline bool immediate(const OrderRequest& r) {
   return r.tif == TimeInForce::Ioc || (r.type == OrderType::Market && r.trigger && (extended(r) || r.tif == TimeInForce::Gtd));
 }
-Decision session_check(const md::OptionContract& c, Timestamp time, const OrderRequest& r);
+Decision session_check(const State& s, const md::OptionContract& c, const OrderRequest& r);
 Timestamp session_end(const md::OptionContract& c, Timestamp time);
 Timestamp order_expiry(const State& s, const OrderRequest& r);
 Timestamp day_deadline(const State& s, const OrderRequest& r, Timestamp time);
@@ -193,6 +193,8 @@ Money requirement(const State& s, const MarginBook& book);
 Money free_power(const State& s);
 Money stock_orders_reserved(const State& s);
 void expire_stock_orders(State& s, Events& events);
+std::vector<OrderId> working_share_closes(const State& s, const std::string& symbol);
+void sync_share_orders(State& s, const std::string& symbol, const std::vector<OrderId>& closes, Events& events);
 void cancel_opening_stock_orders(State& s, const Decision& reason, Events& events);
 void sweep_opening_stock_orders(State& s, bool skipped_end, Events& events);
 struct PowerDetail {
@@ -316,6 +318,8 @@ void match_symbols(State& s, const std::set<std::string>& symbols, Events& event
                    std::optional<OrderId> incoming = {});
 Quantity exit_capacity(const State& s, const OrderRequest& r);
 void sync_exits(State& s, const std::string& symbol, Events& events);
+std::vector<OrderId> working_closes(const State& s, const std::vector<std::string>& symbols);
+void sync_closes(State& s, const std::vector<OrderId>& closes, const std::vector<std::string>& symbols, Events& events);
 void attach_exits(State& s, OrderId entry_id, Events& events);
 std::optional<Money> trigger_value(const State& s, const Order& o);
 detail::QuoteActivity next_activity(const State& s, const detail::Book& before, const QuoteObservation& quote);

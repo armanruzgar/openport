@@ -441,6 +441,7 @@ void work_stock_orders(State& s, Events& events, std::optional<OrderId> only) {
     if (working.request.limit_price && (buy ? *price > *working.request.limit_price : *price < *working.request.limit_price)) return;
     const auto id = working.id;
     const auto role = working.role;
+    const auto traded = symbol;  // the bracket's orders can move the one `symbol` names
     ShareTerms terms;
     terms.reduce_only = working.exit();
     terms.protective = working.exit();
@@ -466,6 +467,7 @@ void work_stock_orders(State& s, Events& events, std::optional<OrderId> only) {
                       failure(Reason::OCO_FILLED, role == OrderRole::Normal ? "Its one-cancels-other partner filled" : "The bracket's other exit filled"),
                       events);
     if (role == OrderRole::Normal) place_stock_bracket(s, id, events);
+    sync_share_orders(s, traded, {}, events);
   };
   // The orders that can be open, in ID order: those open when the share orders were
   // last indexed, then each placed since, the brackets placed here as entries fill
@@ -476,11 +478,10 @@ void work_stock_orders(State& s, Events& events, std::optional<OrderId> only) {
 }
 namespace {
 
-/// Whether an open share order could open or add to a position: with the working
-/// orders on its side accepted before it filled first (of an OCO pair only the larger
-/// one, once), it would trade past the shares held. Bracket exits only ever reduce.
-bool share_order_opens(const State& s, const StockOrder& o) {
-  if (o.exit()) return false;
+/// The shares a working order that is not an exit could trade without opening or adding
+/// to a position: those held against it once the working orders on its side accepted
+/// before it have filled (of an OCO pair only the larger one, once).
+Quantity share_order_room(const State& s, const StockOrder& o) {
   const bool buy = o.request.side == Side::Buy;
   const auto held = shares_held(s, o.request.symbol);
   Quantity room = buy ? std::max<Quantity>(-held, 0) : std::max<Quantity>(held, 0);
@@ -495,9 +496,50 @@ bool share_order_opens(const State& s, const StockOrder& o) {
     }
     room -= shares;
   }
-  return o.request.shares > room;
+  return room;
+}
+/// Whether an open share order could open or add to a position. Bracket exits only ever reduce.
+bool share_order_opens(const State& s, const StockOrder& o) {
+  return !o.exit() && o.request.shares > share_order_room(s, o);
 }
 }  // namespace
+
+/// The trader's working share orders in `symbol` that only reduce the shares held,
+/// bracket exits aside: what an exercise, an assignment, a delivery or the account's own
+/// close must not turn into openings. None under replay drivers 1-13, which left them.
+std::vector<OrderId> working_share_closes(const State& s, const std::string& symbol) {
+  std::vector<OrderId> ids;
+  if (!s.revised_closes) return ids;
+  for (const auto id : open_stock_ids(s))
+    if (const auto& o = s.stock_orders[id - 1]; o.request.symbol == symbol && !o.exit() && !share_order_opens(s, o)) ids.push_back(id);
+  return ids;
+}
+
+/// After the shares of `symbol` changed: a bracket's exits, and `closes` (the
+/// working_share_closes from before), shrink to the shares still held against them and
+/// end with POSITION_CLOSED once none are, so shares bought later are not theirs to
+/// close. The closes share what is held in acceptance order. Replay drivers 1-13
+/// measured an exit only as it filled.
+void sync_share_orders(State& s, const std::string& symbol, const std::vector<OrderId>& closes, Events& events) {
+  if (!s.revised_closes) return;
+  const auto held = shares_held(s, symbol);
+  for (const auto id : open_stock_ids(s)) {
+    const auto& o = s.stock_orders[id - 1];
+    const bool close = std::find(closes.begin(), closes.end(), id) != closes.end();
+    if (o.request.symbol != symbol || (!o.exit() && !close)) continue;
+    const auto room = o.exit() ? (o.request.side == Side::Buy ? -held : held) : share_order_room(s, o);
+    if (o.request.shares <= room) continue;
+    if (room <= 0) {
+      end_stock_order(s, id, OrderStatus::Cancelled,
+                      failure(Reason::POSITION_CLOSED, close ? "The shares it closed are gone" : "The shares it protected are closed"), events);
+      continue;
+    }
+    auto& resized = s.stock_orders.mut(id - 1);
+    if (close && !resized.submitted) resized.submitted = resized.request;
+    resized.request.shares = room;
+    event(events, "stock_order_resized", Json{{"id", id}, {"symbol", symbol}, {"shares", room}});
+  }
+}
 
 /// Ends, with `reason`, the working share orders that could open, as the kill switch,
 /// a decided attempt and a locked day cancel the option orders that would: one at a
