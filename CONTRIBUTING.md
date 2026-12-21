@@ -77,11 +77,11 @@ top-level Markdown files skip CI; a change to `site/` runs the web job, whose te
 cover the landing page's scripts, and the Pages workflow runs those tests again before
 it publishes the site. Otherwise each job runs only when the
 push changes what it builds or checks: the C++ jobs for sources, tests, CMake,
-scenarios and data; the web job for `web/`; the Python job for `python/` and
-`tools/`; the Docker job for the image, `deploy/` and `packaging/`, which it also
-builds into the `.deb` and `.rpm` packages a release ships, checked with
-`tools/package_test.py`, including a start of `openportd` with the systemd unit's own
-flags. A change to the workflow or
+scenarios and data; the web job for `web/`; the Python job for `python/`, `tools/` and
+the release files and site data the tools' tests read; the Docker job for the image,
+`deploy/` and `packaging/`, which it also builds into the `.deb` and `.rpm` packages a
+release ships, checked with `tools/package_test.py`, including a start of `openportd`
+with the systemd unit's own flags. A change to the workflow or
 to `docs/openapi.yaml` runs every job. On `main` runs are batched: one runs at a
 time, a newer push replaces a run still waiting, and each run decides its jobs
 from everything changed since the last commit CI passed, so a push whose own run
@@ -165,11 +165,18 @@ copy of those images. Keep claims and measurements consistent with the README an
 [how the numbers are made](docs/methods.md).
 Check phone widths, both colour schemes and reduced motion after changes.
 
+The tape under the headline prints at generated quotes, never a provider's: with a local
+`openportd --provider demo --port 9240` running, `python3 tools/site_tape.py
+http://127.0.0.1:9240` writes `site/tape-data.js` from a day of the demo market. The
+quotes carry no dates; the page puts them on the next two weekly expiries after the
+visitor's day, so they need no refresh.
+
 In the repository's Pages settings, select GitHub Actions as the source. Pushes
 to `main` affecting the site, screenshots or `.github/workflows/pages.yml` then
 deploy it, and the workflow can also be run by hand; until Pages is enabled the
 workflow skips the deployment with a notice. Link previews use
-`site/social-preview.png` (1280×640).
+`site/social-preview.png` (1280×640). Take screenshots, that one included, from the demo
+market: they are published, and a provider's quotes may not be.
 
 ## Releasing
 
@@ -180,23 +187,38 @@ service, which is not started automatically. On each architecture the release-as
 workflow first runs the image it built through CI's Docker smoke test (the API
 contract and a paper fill), since CI itself tests only amd64 Linux and arm64 macOS,
 and attaches nothing if it fails. It then builds the packages with CPack, inspects both
-formats and runs the extracted native binary before upload. Checksums cover archives
-and packages: the workflow rewrites `SHA256SUMS` once everything is attached. Ubuntu 24.04's glibc baseline
-applies to the RPM too; do not advertise older enterprise distro compatibility.
+formats and runs the extracted native binary before upload. These jobs can only read the
+repository: a last job, which runs none of the code they built or installed, attaches
+their files and rewrites `SHA256SUMS` over every archive and package. The image workflow
+pushes each architecture's image by digest and runs it before a version or `latest`
+names it.
+
+Ubuntu 24.04's glibc baseline applies to the RPM too; do not advertise older enterprise
+distro compatibility.
 On a matching Linux machine, `python3 tools/package_test.py PACKAGE_DIRECTORY
 --arch amd64` (or `arm64`) checks locally built packages without installing them; it
 starts the extracted `openportd` briefly with the unit's flags, the demo feed and a free
 port. CI's Docker job does the same for amd64 on every change to the image or `packaging/`.
+
 `tools/release.sh` builds a release on your own machine: it checks and tests the web
 terminal and the engine, packages this machine's build with checksums and release notes
 into `dist/`, smoke-tests the Docker image (built with this commit's revision) and puts a
 Linux build from it in `dist/linux/` to try locally. Nothing is published unless you pass
 `--publish`, which creates a draft GitHub release for the version in `CMakeLists.txt` at
-the current commit with this machine's archive, or refreshes its files when the draft
-exists; GitHub tags the commit when you publish the draft. The Linux archives come only
-from the release workflow, so `SHA256SUMS` never names a file it replaced. Release builds
-compile source paths relative to the checkout, so the binaries name no directory of the
-machine that built them.
+the current commit with this machine's archive and `SHA256SUMS`, or refreshes its files
+when the draft exists, and fails unless the draft then holds both. It never publishes the
+draft, and creates none without the archive; GitHub tags the commit when you publish it.
+
+The macOS archive must run on macOS 15, so the OpenSSL and zstd in it must be built for
+that macOS, and Homebrew's are built for the Mac they are installed on. On a newer Mac,
+put the upstream `openssl-VERSION.tar.gz` and `zstd-VERSION.tar.gz` and a `SHA256SUMS`
+with their published checksums in a directory and pass it: `tools/release.sh --deps-dir DIR`
+checks both, builds them for macOS 15 and links those. Without it such a Mac only tests the
+engine, and `--publish` stops.
+
+The Linux archives come only from the release workflow, so `SHA256SUMS` never names a file
+it replaced. Release builds compile source paths relative to the checkout, so the binaries
+name no directory of the machine that built them.
 
 After publishing the release and its `SHA256SUMS`, update the Homebrew formula:
 

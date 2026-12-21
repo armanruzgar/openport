@@ -2,7 +2,8 @@ name: Container image
 
 # Publishes ghcr.io/<owner>/openport for amd64 and arm64 when a release is
 # published (tagged with its version and latest), or on demand from a branch
-# (tagged with the branch). The workflow's own token pushes: no personal login.
+# (tagged with the branch). Each architecture's image is pushed by digest and run
+# before any tag names it. The workflow's own token pushes: no personal login.
 on:
   release:
     types: [published]
@@ -29,6 +30,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -47,6 +50,24 @@ jobs:
           build-args: OPENPORT_BUILD_REVISION=${{ github.sha }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      # No tag names this digest yet. It must start, serve the terminal and fill a paper
+      # order on its own architecture before the next job tags it, latest included.
+      - name: Smoke test the pushed digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          docker run -d --rm --name openport -p 127.0.0.1:8080:8080 "$IMAGE@$DIGEST"
+          for i in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:8080/api/status > /dev/null && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/api/status > /dev/null
+          page="$(curl -fsS http://127.0.0.1:8080/)"
+          grep -q '<div id="root">' <<< "$page"
+          python3 tools/smoke_trade.py http://127.0.0.1:8080 "$(docker exec openport cat /var/lib/openport/write-token)"
+      - name: Stop the smoke server
+        if: always()
+        run: docker stop openport || true
       - name: Keep the digest
         run: |
           mkdir -p "${{ runner.temp }}/digests"

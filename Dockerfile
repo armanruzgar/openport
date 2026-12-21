@@ -1,7 +1,7 @@
 # OpenPort in one container: the C++ engine and the web terminal it serves.
 #
 #   docker build -t openport .
-#   docker run --rm -p 8080:8080 openport                              # Cboe delayed, no key
+#   docker run --rm -p 8080:8080 openport                              # demo market under Replay, no key
 #   docker run --rm -p 8080:8080 -e DATABENTO_API_KEY openport --provider databento --symbols SPX,SPY
 
 FROM node:26-slim AS web

@@ -107,15 +107,18 @@ class Openport < Formula
       Open the running terminal without searching its log:
         openportd --print-url --open --write-token-file #{var}/openport/write-token
       Omit --open to print the link. If the service has not created its token yet,
-      wait a few seconds and retry. For a foreground session, use openportd --open.
+      wait a few seconds and retry. For a foreground session, stop the service and use
+        openportd --open --web-root #{opt_pkgshare}/web
       The link saves the token in that browser tab for paper-trading writes.
       Accounts and chart history are kept under #{var}/openport.
       The link grants write access: keep it and the token file private. The
       service's log, which other local accounts can read, shows that command
       instead of the link.
 
-      The service watches Cboe's delayed SPX, SPY, QQQ, IWM and DIA. Other flags,
-      such as --provider, --symbols, --record-dir or --notify-config, go in
+      Cboe, the default feed, has refused openport's requests since 20 November 2026,
+      so it shows no quotes. Start with the demo market on the Replay page, which needs
+      no data, or set a provider of your own. Flags such as --provider, --symbols,
+      --record-dir or --notify-config go in
         #{etc}/openport/openportd.args
       one per line with its value after a space; provider keys and OPENPORT_NOTIFY_*
       settings go in #{etc}/openport/openportd.env as NAME=VALUE

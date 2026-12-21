@@ -61,7 +61,9 @@ def test_each_linux_release_image_is_smoke_tested_before_anything_is_attached():
     for check in ("curl -fsS http://127.0.0.1:8080/api/status", "python3 tools/smoke_trade.py http://127.0.0.1:8080",
                   "tools/contract_test.py http://127.0.0.1:8080"):
         assert check in smoke, check
-    assert linux.index("Smoke test the image on this architecture") < linux.index("gh release upload")
+    # The attach job has only the files a job keeps after its image passed.
+    assert linux.index("Smoke test the image on this architecture") < linux.index("actions/upload-artifact@")
+    assert "gh release upload" not in linux
     assert "if: always()" not in smoke
 
 

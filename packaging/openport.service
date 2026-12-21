@@ -2,6 +2,11 @@
 Description=OpenPort options analytics and paper trading
 After=network-online.target
 Wants=network-online.target
+# A start that keeps failing, as with a flag openportd refuses, stops after five tries
+# (about 25 seconds) instead of repeating for ever. RestartSec never reaches systemd's
+# own limit of five starts in ten seconds.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple

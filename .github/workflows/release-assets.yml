@@ -3,7 +3,9 @@ name: Release archives and Linux packages
 # Attaches Linux archives and deb/rpm packages to a published release, built from
 # the release's tag on native runners the way tools/release.sh builds its own, and
 # the macOS archive when the release has none, then rewrites SHA256SUMS over every
-# archive and package the release carries.
+# archive and package the release carries. The builds run npm, pip and Homebrew
+# packages, so their jobs' token can only read; one last job, which runs none of that
+# code, holds the token that can change the release.
 on:
   release:
     types: [published]
@@ -14,11 +16,10 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   TAG: ${{ github.event.release.tag_name || inputs.tag }}
-  GH_TOKEN: ${{ github.token }}
 
 jobs:
   linux:
@@ -36,6 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG }}
+          persist-credentials: false
       - name: Build the image
         run: docker build --build-arg OPENPORT_BUILD_REVISION="$(git rev-parse HEAD)" -t openport:release .
       # CI builds and tests only amd64 Linux and arm64 macOS, so on each architecture the
@@ -55,7 +57,11 @@ jobs:
           # The contract check needs jsonschema and pyyaml, which the system Python keeps out.
           python3 -m venv "$RUNNER_TEMP/venv" || {
             sudo apt-get update && sudo apt-get install -y python3-venv && python3 -m venv --clear "$RUNNER_TEMP/venv"; }
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet jsonschema pyyaml
+          # Every package is named, dependencies included, so nothing else is installed.
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --no-deps \
+            attrs==26.1.0 jsonschema==4.26.0 jsonschema-specifications==2025.9.1 pyyaml==6.0.3 \
+            referencing==0.37.0 rpds-py==2026.6.3 typing-extensions==4.16.0
+          "$RUNNER_TEMP/venv/bin/pip" check
           "$RUNNER_TEMP/venv/bin/python" tools/contract_test.py http://127.0.0.1:8080 --token "$token" --spec docs/openapi.yaml
       - name: Stop the smoke server
         if: always()
@@ -77,9 +83,14 @@ jobs:
           tar -C "$RUNNER_TEMP/stage" -czf "$RUNNER_TEMP/$name.tar.gz" "$name"
           echo "ARCHIVE=$RUNNER_TEMP/$name.tar.gz" >> "$GITHUB_ENV"
           echo "STAGE=$stage" >> "$GITHUB_ENV"
-      # Upload the archive first, so a packaging failure still leaves it on the release.
-      - name: Attach the archive to the release
-        run: gh release upload "$TAG" "$ARCHIVE" --clobber --repo "$GITHUB_REPOSITORY"
+      # Kept before the packages are built, so a packaging failure still leaves it to attach.
+      - name: Keep the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-${{ matrix.arch }}-archive
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+          retention-days: 1
       - name: Package deb and rpm with a systemd unit
         run: |
           sudo apt-get update
@@ -89,14 +100,21 @@ jobs:
             -DOPENPORT_PACKAGE_ARCH="${{ matrix.arch }}"
           cpack --config "$RUNNER_TEMP/packages/CPackConfig.cmake" -B "$RUNNER_TEMP/packages"
           python3 tools/package_test.py "$RUNNER_TEMP/packages" --arch "${{ matrix.arch }}"
-      - name: Attach the packages to the release
-        run: gh release upload "$TAG" "$RUNNER_TEMP/packages/"*.deb "$RUNNER_TEMP/packages/"*.rpm --clobber --repo "$GITHUB_REPOSITORY"
+      - name: Keep the packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-${{ matrix.arch }}-packages
+          path: |
+            ${{ runner.temp }}/packages/*.deb
+            ${{ runner.temp }}/packages/*.rpm
+          if-no-files-found: error
+          retention-days: 1
 
   # The macOS archive runs on the macOS that OPENPORT_MACOS_FLOOR in CMakeLists.txt
   # names and later. It is built on that macOS, where Homebrew's OpenSSL and zstd, which
   # it links statically, are built for it too; tools/release.sh attaches one only when
-  # run on such a Mac. An archive already attached is never replaced: the Homebrew
-  # formula pins its checksum.
+  # run on such a Mac or with --deps-dir. An archive already attached is never replaced:
+  # the Homebrew formula pins its checksum.
   macos:
     name: macOS arm64
     runs-on: macos-15
@@ -104,9 +122,10 @@ jobs:
     steps:
       - name: Look for an attached macOS archive
         id: attached
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           name="openport-${TAG#v}-darwin-arm64"
-          echo "name=$name" >> "$GITHUB_OUTPUT"
           # Listed first, so that grep stopping at a match cannot fail the pipeline.
           assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
           if grep -qxF "$name.tar.gz" <<< "$assets"; then
@@ -119,6 +138,7 @@ jobs:
         if: steps.attached.outputs.build == 'true'
         with:
           ref: ${{ env.TAG }}
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.attached.outputs.build == 'true'
         with:
@@ -164,28 +184,63 @@ jobs:
               exit 1
             fi
           done
-      - name: Package and attach the archive
+      - name: Package the archive
         if: steps.attached.outputs.build == 'true'
         run: |
-          name="${{ steps.attached.outputs.name }}"
+          name="openport-${TAG#v}-darwin-arm64"
           stage="$RUNNER_TEMP/stage/$name"
           mkdir -p "$stage/docs"
           cp -R "$RUNNER_TEMP/prefix/." "$stage/"
           cp README.md LICENSE THIRD_PARTY_NOTICES.txt "$stage/"
           cp docs/*.md "$stage/docs/"
           tar -C "$RUNNER_TEMP/stage" -czf "$RUNNER_TEMP/$name.tar.gz" "$name"
-          # Never replacing: an archive attached meanwhile is kept, and this upload fails.
-          gh release upload "$TAG" "$RUNNER_TEMP/$name.tar.gz" --repo "$GITHUB_REPOSITORY"
+          echo "ARCHIVE=$RUNNER_TEMP/$name.tar.gz" >> "$GITHUB_ENV"
+      - name: Keep the archive
+        if: steps.attached.outputs.build == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-darwin-arm64-archive
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+          retention-days: 1
 
-  checksums:
-    name: SHA256SUMS
+  # The only job that can change the release. It checks out nothing and runs nothing the
+  # builds made; it attaches their files, each by the name a release gives it.
+  attach:
+    name: Attach the files and SHA256SUMS
     needs: [linux, macos]
-    # Still sum the archives that were attached when a packaging step or the macOS
-    # build failed.
+    # Still attach and sum what was built when a packaging step or a build failed.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/built
+          pattern: release-*
+          merge-multiple: true
+      - name: Attach the Linux archives and packages
+        run: |
+          mkdir -p "$RUNNER_TEMP/built" && cd "$RUNNER_TEMP/built"
+          for file in "openport-${TAG#v}-linux-"{amd64,arm64}{.tar.gz,.deb,.rpm}; do
+            if [ -f "$file" ]; then
+              gh release upload "$TAG" "$file" --clobber --repo "$GITHUB_REPOSITORY"
+            else
+              echo "::warning::$file was not built, so it is not attached"
+            fi
+          done
+      - name: Attach the macOS archive
+        if: ${{ !cancelled() }}
+        run: |
+          file="$RUNNER_TEMP/built/openport-${TAG#v}-darwin-arm64.tar.gz"
+          # Never replacing: an archive attached meanwhile is kept, and this upload fails.
+          if [ -f "$file" ]; then gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY"; fi
       - name: Rewrite SHA256SUMS over archives and packages
+        if: ${{ !cancelled() }}
         run: |
           shopt -s nullglob
           mkdir -p "$RUNNER_TEMP/assets" && cd "$RUNNER_TEMP/assets"

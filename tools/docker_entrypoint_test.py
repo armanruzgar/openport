@@ -1,4 +1,6 @@
-"""Offline tests for the container image's entrypoint; Docker is not needed."""
+"""Offline tests for the container image's entrypoint and the Compose file's health
+check; Docker is not needed."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -7,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +61,40 @@ class DockerEntrypointTest(unittest.TestCase):
                      ["with space", "--backtest", "a b"]):
             with self.subTest(args=args):
                 self.assertEqual(self.image(*args), args)
+
+
+def health_check():
+    """The script docker-compose.yml gives bash, as Compose folds and unescapes it."""
+    text = (ROOT / "docker-compose.yml").read_text()
+    match = re.search(r"^        - CMD\n        - bash\n        - -ec\n        - >-\n((?:          .*\n)+)", text, re.MULTILINE)
+    return " ".join(line.strip() for line in match.group(1).splitlines()).replace("$$", "$")
+
+
+class ComposeHealthTest(unittest.TestCase):
+    def probe(self, page_status):
+        """The check's exit status against openportd --require-token: its page public, its API not."""
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(page_status if self.path == "/" else 403)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        script = health_check()
+        self.assertIn("/dev/tcp/127.0.0.1/8080", script)
+        return subprocess.run(["bash", "-ec", script.replace("127.0.0.1/8080", f"127.0.0.1/{server.server_port}")],
+                              timeout=5).returncode
+
+    def test_a_server_that_requires_a_token_is_healthy(self):
+        self.assertEqual(self.probe(200), 0)
+
+    def test_a_server_without_its_page_is_not(self):
+        self.assertNotEqual(self.probe(503), 0)
 
 
 if __name__ == "__main__":

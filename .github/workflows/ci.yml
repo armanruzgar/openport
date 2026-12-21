@@ -79,9 +79,10 @@ jobs:
           area cpp '^(src|include|apps|tests|cmake|bench|scenarios|data|packaging)/|^CMakeLists\.txt$'
           area web '^(web|site)/'
           # The offline tool tests also check the release files: the formula, packaging,
-          # image and third-party notices, the dependencies the notices list, and the
-          # oldest macOS the archive supports, which CMakeLists.txt sets.
-          area python '^(python|tools|Formula|packaging)/|^(CMakeLists\.txt|Dockerfile|THIRD_PARTY_NOTICES\.txt|web/public/THIRD_PARTY_NOTICES\.txt|web/package-lock\.json|cmake/Dependencies\.cmake|\.github/workflows/release-assets\.yml)$'
+          # image, Compose file, release workflows and third-party notices, the
+          # dependencies the notices list, and the oldest macOS the archive supports,
+          # which CMakeLists.txt sets; and that the site's tape holds generated quotes.
+          area python '^(python|tools|Formula|packaging|site)/|^(CMakeLists\.txt|Dockerfile|docker-compose\.yml|THIRD_PARTY_NOTICES\.txt|web/public/THIRD_PARTY_NOTICES\.txt|web/package-lock\.json|cmake/Dependencies\.cmake|\.github/workflows/(release-assets|image|pages)\.yml)$'
           # The Docker job also checks the public demo's proxy (deploy/demo).
           area docker '^(src|include|apps|cmake|scenarios|data|packaging|web|tools|deploy)/|^CMakeLists\.txt$|^Dockerfile$|^\.dockerignore$|^docker-compose\.yml$'
           cat "$GITHUB_OUTPUT"
@@ -420,7 +421,7 @@ jobs:
         run: python tools/demo_soak_test.py
       - name: Order fuzz tool (scripted replay)
         run: python tools/order_fuzz_test.py
-      - name: Container entrypoint (no Docker)
+      - name: Container entrypoint and Compose health check (no Docker)
         run: python tools/docker_entrypoint_test.py
       - name: Third-party notices in every release artifact (offline)
         run: python tools/notices_test.py
@@ -428,8 +429,10 @@ jobs:
         run: python tools/macos_floor_test.py
       - name: Homebrew service command (no Homebrew)
         run: python tools/formula_service_test.py
-      - name: Landing page tape's weekly expiries (offline)
-        run: python tools/site_tape_data_test.py
+      - name: Release script, workflows and systemd unit (offline)
+        run: python tools/release_test.py
+      - name: Landing page tape's generated quotes (offline)
+        run: python tools/site_tape_test.py
       - name: Install system dependencies
         if: ${{ !cancelled() && env.BUILD_CPP == 'true' }}
         run: |

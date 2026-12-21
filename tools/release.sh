@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build an openport release on this machine, without CI:
 #
-#   tools/release.sh [--skip-tests] [--no-docker] [--allow-dirty] [--publish]
+#   tools/release.sh [--skip-tests] [--no-docker] [--allow-dirty] [--deps-dir DIR] [--publish]
 #
 # Checks and builds the web terminal and the engine, runs every test, then writes
 # to dist/:
@@ -12,7 +12,9 @@
 # and tags the Docker image openport:VERSION after a smoke test. VERSION comes from
 # CMakeLists.txt. Nothing leaves the machine unless --publish is given: then it creates
 # a draft GitHub release for vVERSION at this commit with gh, or refreshes the draft's
-# files, notes and commit when one exists. GitHub creates the tag when you publish the
+# files, notes and commit when one exists, and checks that the draft holds this
+# machine's archive and SHA256SUMS. It never publishes the draft, and creates none when
+# this machine cannot build the archive. GitHub creates the tag when you publish the
 # draft, so a draft can wait for more commits without tagging the wrong one. Publishing
 # it starts the release workflow, which builds both Linux archives and their packages
 # and adds them to SHA256SUMS; this script's own Linux archive would only be replaced.
@@ -20,25 +22,31 @@
 # and commit Formula/openport.rb to the default branch to update the Homebrew tap.
 # The macOS archive runs on OPENPORT_MACOS_FLOOR (CMakeLists.txt) and later, so this
 # Mac's build is one only when the OpenSSL and zstd it links statically were built for
-# that macOS or an older one, as Homebrew's are on a Mac that old. Otherwise this Mac
-# builds and tests the engine, and the release workflow builds the macOS archive on
-# that macOS when the release is published; run update_formula.sh once that workflow
-# has rewritten SHA256SUMS.
+# that macOS or an older one, as Homebrew's are on a Mac that old. On a newer Mac,
+# --deps-dir DIR builds both for that macOS first, in build-release-deps/. DIR holds
+# their upstream source releases, one openssl-*.tar.gz and one zstd-*.tar.gz, and a
+# SHA256SUMS with the checksum upstream publishes for each. Nothing is downloaded, and
+# a tarball that does not match is not unpacked. Without it such a Mac builds and tests
+# the engine for itself only, and --publish stops before building it.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-tests=1 docker=1 dirty=0 publish=0
-for arg in "$@"; do
-  case "$arg" in
+tests=1 docker=1 dirty=0 publish=0 deps_dir=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --skip-tests) tests=0 ;;
     --no-docker) docker=0 ;;
     --allow-dirty) dirty=1 ;;
     --publish) publish=1 ;;
+    --deps-dir)
+      [ "$#" -ge 2 ] && [ -d "$2" ] || { echo "release: --deps-dir needs a source directory" >&2; exit 2; }
+      deps_dir="$(cd "$2" && pwd)"; shift ;;
     -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
-    *) echo "release: unknown option $arg" >&2; exit 2 ;;
+    *) echo "release: unknown option $1" >&2; exit 2 ;;
   esac
+  shift
 done
 
 say() { printf '\n== %s\n' "$*"; }
@@ -67,6 +75,28 @@ if [ "$publish" = 1 ] && git rev-parse -q --verify "refs/tags/v$version" >/dev/n
 fi
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 arch="$(uname -m)"
+openssl_source='' zstd_source=''
+if [ -n "$deps_dir" ]; then
+  [ "$os" = darwin ] || { echo "release: --deps-dir is for the macOS archive; other systems link their own OpenSSL and zstd" >&2; exit 2; }
+  need make; need perl
+  # The one source tarball of $1 in --deps-dir, if SHA256SUMS there has its checksum.
+  checked_source() {
+    local found expected
+    found="$(find "$deps_dir" -maxdepth 1 -type f -name "$1-*.tar.gz")"
+    if [ -z "$found" ] || [ "$(wc -l <<<"$found")" -ne 1 ]; then
+      echo "release: $deps_dir needs exactly one $1-*.tar.gz" >&2
+      return 1
+    fi
+    expected="$(awk -v name="${found##*/}" '$2 == name || $2 == "*" name { print tolower($1) }' "$deps_dir/SHA256SUMS")" || return 1
+    if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]] || [ "$(sha "$found" | awk '{ print $1 }')" != "$expected" ]; then
+      echo "release: ${found##*/} does not match one checksum in $deps_dir/SHA256SUMS" >&2
+      return 1
+    fi
+    printf '%s\n' "$found"
+  }
+  openssl_source="$(checked_source openssl)"
+  zstd_source="$(checked_source zstd)"
+fi
 dist="$root/dist"
 rm -rf "$dist"
 mkdir -p "$dist"
@@ -87,22 +117,61 @@ build="$root/build-release"
 static="$([ "$os" = darwin ] && echo ON || echo OFF)"
 # Source paths are compiled in relative to the checkout (./src/...), so the archive
 # names no directory of this machine's and builds the same wherever it is checked out.
+# The static libraries are looked for afresh: a run with --deps-dir caches its own.
 configure() {
-  cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DOPENPORT_BUILD_BENCHMARKS=OFF \
+  cmake -S . -B "$build" -U 'OPENSSL_*' -U 'OPENPORT_ZSTD_*' -U zstd_DIR \
+    -DCMAKE_BUILD_TYPE=Release -DOPENPORT_BUILD_BENCHMARKS=OFF \
     -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$root=." \
     -DOPENPORT_STATIC_DEPS="$static" -DOPENPORT_BUILD_TESTS="$([ "$tests" = 1 ] && echo ON || echo OFF)" "$@" >/dev/null
 }
 cached() { sed -n "s/^$1:[A-Z]*=//p" "$build/CMakeCache.txt"; }
+# The checked OpenSSL and zstd sources, built static for the floor.
+static_deps=()
+if [ -n "$deps_dir" ]; then
+  say "Static OpenSSL and zstd for macOS $macos_floor"
+  deps_build="$root/build-release-deps"
+  rm -rf "$deps_build"
+  mkdir -p "$deps_build/openssl" "$deps_build/zstd"
+  tar -xzf "$openssl_source" -C "$deps_build/openssl" --strip-components=1
+  tar -xzf "$zstd_source" -C "$deps_build/zstd" --strip-components=1
+  export MACOSX_DEPLOYMENT_TARGET="$macos_floor"
+  jobs="$(getconf _NPROCESSORS_ONLN)"
+  # libcrypto compiles in the directories it was configured with: its configuration
+  # file, trust store and loadable modules. These are macOS's own, which only root can
+  # write, rather than paths on this machine; DESTDIR keeps the install out of them.
+  prefix="$deps_build/root/usr"
+  (
+    cd "$deps_build/openssl" &&
+      ./Configure "darwin64-$arch-cc" no-shared no-tests --prefix=/usr --openssldir=/etc/ssl --libdir=lib &&
+      make -j "$jobs" && make install_sw DESTDIR="$deps_build/root"
+  ) > "$deps_build/openssl.log" 2>&1 || { tail -n 40 "$deps_build/openssl.log" >&2; echo "release: OpenSSL did not build" >&2; exit 1; }
+  {
+    cmake -S "$deps_build/zstd/build/cmake" -B "$deps_build/zstd-build" -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
+      -DZSTD_BUILD_SHARED=OFF -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_TESTS=OFF &&
+      cmake --build "$deps_build/zstd-build" --parallel "$jobs" &&
+      cmake --install "$deps_build/zstd-build"
+  } > "$deps_build/zstd.log" 2>&1 || { tail -n 40 "$deps_build/zstd.log" >&2; echo "release: zstd did not build" >&2; exit 1; }
+  static_deps=(-DOPENSSL_ROOT_DIR="$prefix" -DOPENSSL_INCLUDE_DIR="$prefix/include"
+    -DOPENSSL_SSL_LIBRARY="$prefix/lib/libssl.a" -DOPENSSL_CRYPTO_LIBRARY="$prefix/lib/libcrypto.a"
+    -DOPENPORT_ZSTD_INCLUDE_DIR="$prefix/include" -DOPENPORT_ZSTD_LIBRARY="$prefix/lib/libzstd.a"
+    -Dzstd_DIR="$prefix/lib/cmake/zstd")
+  echo "built from ${openssl_source##*/} and ${zstd_source##*/}"
+fi
 native_archive=1
 if [ "$os" = darwin ]; then
   # Compiled for the floor, then the static libraries it found must be no newer.
-  configure -DCMAKE_OSX_DEPLOYMENT_TARGET="$macos_floor"
+  configure -DCMAKE_OSX_DEPLOYMENT_TARGET="$macos_floor" ${static_deps[@]+"${static_deps[@]}"}
   libraries="$(newest_macos "$(cached OPENSSL_SSL_LIBRARY)" "$(cached OPENSSL_CRYPTO_LIBRARY)" "$(cached OPENPORT_ZSTD_LIBRARY)")"
   if [ -z "$libraries" ] || ! no_newer "$libraries" "$macos_floor"; then
     native_archive=0
     echo "release: the static OpenSSL and zstd here are built for macOS ${libraries:-unknown}, newer than" \
-      "the archive's macOS $macos_floor. This Mac builds and tests the engine for itself only; the" \
-      "release workflow builds the macOS archive on macOS $macos_floor when the release is published." >&2
+      "the archive's macOS $macos_floor, so the archive cannot be built from them" >&2
+    [ -z "$deps_dir" ] || exit 1
+    echo "release: --deps-dir builds both from source for macOS $macos_floor (see --help)" >&2
+    # A release without its archive leaves Homebrew nothing to install.
+    [ "$publish" = 0 ] || exit 1
+    echo "release: building and testing the engine for this Mac only" >&2
     configure -DCMAKE_OSX_DEPLOYMENT_TARGET=
   fi
 else
@@ -190,8 +259,8 @@ if [ "${#assets[@]}" -gt 0 ]; then
   (cd "$dist" && sha *.tar.gz > SHA256SUMS)
   assets+=("$dist/SHA256SUMS")
 else
-  echo "release: this machine built no archive to attach; the release workflow builds them all" \
-    "when the release is published" >&2
+  echo "release: this machine built no archive to attach, so --publish would create no draft" >&2
+  [ "$publish" = 0 ] || exit 1
 fi
 
 # Release tags only: the Python client's python-v* tags share the history.
@@ -226,14 +295,23 @@ ls -l "$dist"
 if [ "$publish" = 1 ]; then
   head="$(git rev-parse HEAD)"
   if [ "$(gh release view "v$version" --json isDraft --jq .isDraft 2>/dev/null || true)" = true ]; then
-    [ "${#assets[@]}" -eq 0 ] || gh release upload "v$version" --clobber "${assets[@]}"
+    gh release upload "v$version" --clobber "${assets[@]}"
     gh release edit "v$version" --target "$head" --title "openport $version" --notes-file "$dist/RELEASE_NOTES.md"
-    echo "Refreshed the draft release for v$version at $commit; publish it on GitHub when it looks right."
   else
     gh release create "v$version" --draft --target "$head" --title "openport $version" --notes-file "$dist/RELEASE_NOTES.md" \
-      ${assets[@]+"${assets[@]}"}
-    echo "Created a draft release for v$version at $commit; publish it on GitHub when it looks right."
+      "${assets[@]}"
   fi
+  # Publishing is left to you, and only a draft that holds every file is ready for it.
+  attached="$(gh release view "v$version" --json assets --jq '.assets[] | select(.state == "uploaded") | "\(.name) \(.size)"')"
+  for asset in "${assets[@]}"; do
+    if ! grep -qxF "${asset##*/} $(wc -c < "$asset" | tr -d ' ')" <<<"$attached"; then
+      echo "release: the draft of v$version does not hold all of ${asset##*/}; run this again before publishing it" >&2
+      exit 1
+    fi
+  done
+  echo "The draft release for v$version at $commit holds ${assets[*]##*/}."
+  echo "Publish it on GitHub when it looks right, once the repository's Actions can run: they build"
+  echo "the Linux archives, the packages and the image its notes name."
 else
   echo "To publish: tools/release.sh --publish (creates or refreshes a draft GitHub release for v$version)."
 fi

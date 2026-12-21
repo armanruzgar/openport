@@ -36,11 +36,13 @@ class MacosFloorTest(unittest.TestCase):
     def test_the_release_workflow_builds_the_archive_on_it(self):
         major, _ = floor()
         workflow = (ROOT / ".github/workflows/release-assets.yml").read_text()
-        job = workflow.split("\n  macos:\n", 1)[1].split("\n  checksums:\n", 1)[0]
+        job, attach = workflow.split("\n  macos:\n", 1)[1].split("\n  attach:\n", 1)
         self.assertIn(f"    runs-on: macos-{major}\n", job)
         self.assertIn("-DOPENPORT_STATIC_DEPS=ON", job)
         # Never replaces an archive the formula may pin.
-        self.assertNotIn("--clobber", job)
+        upload = attach.split("- name: Attach the macOS archive\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn('gh release upload "$TAG" "$file" --repo', upload)
+        self.assertNotIn("--clobber", upload)
         self.assertIn("needs: [linux, macos]", workflow)
 
     def test_release_notes_and_docs_name_it(self):
