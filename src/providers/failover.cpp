@@ -247,8 +247,10 @@ void FailoverProvider::evaluate(const std::string& underlying, Route& route, md:
     route.held = false;
     switch_to(underlying, route, kBackup, now);
   } else if (route.primary_bad_since == 0 && route.primary_healthy_since > 0 && route.primary_success > route.switched &&
-             now - route.primary_success <= quiet && now - route.primary_healthy_since >= after) {
-    // Back only after a fresh run as long as the threshold, so a flapping primary stays off.
+             now - route.primary_success <= quiet &&
+             (now - route.primary_healthy_since >= after || failing(route.backup_state))) {
+    // Back only after a fresh run as long as the threshold, so a flapping primary stays off;
+    // at its first fresh update when the backup, which supplies nothing, is the alternative.
     switch_to(underlying, route, kPrimary, now);
   }
 }

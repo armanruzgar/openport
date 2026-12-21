@@ -906,7 +906,7 @@ json portfolio_json(const TradingView& view) {
   }
   json flags = json::array();
   for (auto code : s.quality_flags) flags.push_back(to_string(code));
-  return {{"account_version", std::to_string(s.account_version)}, {"time", md::format_timestamp(s.time)},
+  return {{"account_version", std::to_string(s.account_version)}, {"time", time_or_null(s.time)},
           {"cash", s.account.cash.str()}, {"equity", s.equity.str()},
           {"start_of_day_equity", s.start_of_day_equity.str()}, {"day_pnl", (s.equity - s.start_of_day_equity).str()},
           {"realised", s.account.realised.str()}, {"unrealised", s.unrealised.str()}, {"fees", s.account.fees.str()},
@@ -1026,8 +1026,8 @@ json account_json(const TradingView& view) {
   const auto costs = program_costs(s, r);
   json attempts = json::array();
   for (const auto& a : s.attempts)
-    attempts.push_back({{"attempt", a.attempt}, {"plan", nullable(a.plan)}, {"plan_id", nullptr}, {"started", md::format_timestamp(a.started)},
-                        {"ended", md::format_timestamp(a.ended)}, {"starting_balance", a.starting_balance.str()},
+    attempts.push_back({{"attempt", a.attempt}, {"plan", nullable(a.plan)}, {"plan_id", nullptr}, {"started", time_or_null(a.started)},
+                        {"ended", time_or_null(a.ended)}, {"starting_balance", a.starting_balance.str()},
                         {"final_equity", a.final_equity.str()}, {"status", status_name(a.status)},
                         {"fee_charged", a.fee_charged.amount.str()}, {"fee_kind", nullable(a.fee_charged.kind)},
                         {"decision", nullable(a.decision)}, {"rules", a.rules ? rules_json(*a.rules, a.starting_balance, a.size_scaling) : json(nullptr)},
@@ -1035,12 +1035,12 @@ json account_json(const TradingView& view) {
                         {"peak", money(a.peak)}, {"floor", money(a.floor)},
                         {"decision_code", a.status == EvaluationStatus::Active ? json(nullptr) : json(to_string(a.decision_code))}});
   return {{"damaged", damage_json(view.damaged)}, {"journal_size", journal_json(view.journal_bytes, view.journal_transactions, view.run.has_value())},
-          {"account_version", std::to_string(s.account_version)}, {"time", md::format_timestamp(s.time)},
+          {"account_version", std::to_string(s.account_version)}, {"time", time_or_null(s.time)},
           {"rules", rules_json(r, e.starting_balance, e.size_scaling)}, {"breach", breach_json(view.breach)}, {"warnings", warnings_json(view.warnings)},
           {"guardrails", guardrails_json(view.config.guardrails)}, {"guardrail_state", guardrail_state_json(s)},
           {"evaluation", {
               {"enabled", r.evaluation()}, {"attempt", e.attempt}, {"status", status_name(e.status)},
-              {"started", md::format_timestamp(e.started)}, {"starting_balance", e.starting_balance.str()},
+              {"started", time_or_null(e.started)}, {"starting_balance", e.starting_balance.str()},
               {"equity", s.equity.str()}, {"marked", marked}, {"valuation_complete", s.valuation_complete},
               {"profit", (s.equity - e.starting_balance).str()}, {"peak", e.peak.str()},
               {"floor", floor ? json(e.floor.str()) : json(nullptr)},
@@ -1054,13 +1054,13 @@ json account_json(const TradingView& view) {
               {"decided_at", decided ? json(md::format_timestamp(e.decided_at)) : json(nullptr)},
               {"decided_equity", decided ? json(e.decided_equity.str()) : json(nullptr)},
               {"decision", nullable(e.decision)},
-              {"day", md::format_date(e.day)}, {"day_open_equity", e.day_open_equity.str()},
+              {"day", e.started > 0 ? json(md::format_date(e.day)) : json(nullptr)}, {"day_open_equity", e.day_open_equity.str()},
               {"day_close_equity", e.day_close_equity.str()}, {"days", days},
               {"day_low_equity", money(e.day_low_equity)}, {"day_high_equity", money(e.day_high_equity)},
               {"day_low_at", time_or_null(e.day_low_at)}, {"day_high_at", time_or_null(e.day_high_at)},
               {"closest_floor", money(e.closest_floor)}, {"closest_floor_at", time_or_null(e.closest_floor_at)},
               {"floor_locked", floor && e.floor_locked}, {"qualifying_days", e.qualifying_days},
-              {"cycle_started", md::format_timestamp(e.cycle_started)}, {"payouts", payouts},
+              {"cycle_started", time_or_null(e.cycle_started)}, {"payouts", payouts},
               {"decision_code", decided ? json(to_string(e.decision_code)) : json(nullptr)},
               {"balance", in.balance.str()}, {"profit_basis", kProfitBases[static_cast<int>(r.profit_basis)]},
               {"objectives", objectives},
@@ -1510,7 +1510,7 @@ json risk_json(const TradingView& view, const ScenarioGrid* grid,
           {"pending_requires_reset", (s.pending_limits || s.pending_guardrails) && view.replay_end > 0 &&
               plan_trading_date(view.config.rules, view.replay_end) <=
               plan_trading_date(view.config.rules, std::max(s.time, view.replay_start))},
-          {"time", md::format_timestamp(s.time)}, {"breach", breach_json(view.breach)}, {"warnings", warnings_json(view.warnings)},
+          {"time", time_or_null(s.time)}, {"breach", breach_json(view.breach)}, {"warnings", warnings_json(view.warnings)},
           {"complete", s.risk.complete}, {"daily_loss", s.risk.daily_loss.str()},
           {"kill", kill_json(s)}, {"aggregate", bucket_json(s.risk.aggregate)}, {"underlyings", underlyings}, {"scopes", scopes},
           {"scenarios", {{"spot_percent", view.config.scenarios.spot_percent}, {"vol_points", view.config.scenarios.vol_points},

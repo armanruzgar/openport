@@ -73,6 +73,31 @@ simdjson::ondemand::array chart_rows(simdjson::ondemand::document& doc, const ch
   return rows;
 }
 
+/// The response's Retry-After from `now`, in seconds or as an HTTP date; zero without one.
+std::chrono::seconds retry_after(const net::HttpResponse& response, md::Timestamp now) {
+  const std::string value(response.header("Retry-After"));
+  if (value.empty()) return std::chrono::seconds(0);
+  if (value.find_first_not_of("0123456789") == std::string::npos)
+    return std::chrono::seconds(value.size() > 9 ? 999'999'999 : std::atoi(value.c_str()));
+  int day = 0, year = 0, hour = 0, minute = 0, second = 0;
+  char month[4] = {};
+  if (std::sscanf(value.c_str(), "%*3s, %2d %3s %4d %2d:%2d:%2d GMT", &day, month, &year, &hour, &minute, &second) != 6)
+    return std::chrono::seconds(0);
+  static constexpr std::string_view kMonths = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  const auto at = kMonths.find(month);
+  if (at == std::string_view::npos || at % 3 != 0) return std::chrono::seconds(0);
+  const auto then = md::days_since_epoch({year, static_cast<int>(at / 3) + 1, day}) * md::kNanosPerDay +
+                    ((hour * 60 + minute) * 60 + second) * md::kNanosPerSecond;
+  return std::chrono::seconds(std::max<md::Timestamp>(0, (then - now + md::kNanosPerSecond - 1) / md::kNanosPerSecond));
+}
+
+/// An HTTP status other than 200, in words when Cboe refuses this client.
+std::string status_text(int status) {
+  const std::string http = "HTTP " + std::to_string(status);
+  if (!RefusalBackoff::refusal(status)) return http;
+  return std::string("Cboe is ") + (status == 429 ? "limiting" : "refusing") + " this client's requests (" + http + ")";
+}
+
 }  // namespace
 
 std::string cboe_chart_url(std::string_view underlying, CboeChart chart) {
@@ -182,9 +207,16 @@ md::Timestamp CboeChartHistory::poll_once(net::HttpClient& http) {
         try {
           const auto response =
               http.get(cboe_chart_url(underlying, chart), {}, options_.timeout, &stopping_);
+          auto& throttled = throttled_[key];
           if (response.status == 403 || response.status == 404) {
-            due = now + seconds(options_.missing_interval);
-            failure = "Cboe publishes no chart (HTTP " + std::to_string(response.status) + ")";
+            due = now + seconds(std::max(options_.missing_interval, retry_after(response, now)));
+            // Cboe answers 403 both for a file it does not have and to a client it refuses.
+            failure = response.status == 404 ? "Cboe publishes no chart (HTTP 404)"
+                                             : "Cboe publishes no chart, or is refusing this client's requests (HTTP 403)";
+          } else if (response.status == 429) {
+            throttled.refused(now, std::min(options_.session_interval, options_.daily_interval), 429, retry_after(response, now));
+            failure = status_text(429);
+            due = throttled.until();
           } else if (response.status != 200) {
             // A server error is passing, as a failed request or unreadable file is: an
             // hour without daily bars after one 503 at startup was too long.
@@ -193,6 +225,7 @@ md::Timestamp CboeChartHistory::poll_once(net::HttpClient& http) {
           } else {
             auto bars = chart == CboeChart::Intraday ? parse_cboe_intraday(response.body)
                                                      : parse_cboe_daily(response.body);
+            throttled.succeeded();
             sink_(underlying, chart, std::move(bars));
           }
         } catch (const std::exception& error) {
@@ -329,9 +362,11 @@ md::Timestamp CboeHolidaySchedule::poll_once(net::HttpClient& http) {
   const md::Timestamp now = options_.clock();
   if (due_ > now || stopping_) return due_;
   std::string failure;
+  auto retry = options_.retry;
   try {
     const auto response = http.get(kCboeHolidaysUrl, {}, options_.timeout, &stopping_);
-    if (response.status != 200) throw std::runtime_error("HTTP " + std::to_string(response.status));
+    if (RefusalBackoff::refusal(response.status)) retry = std::max(retry, retry_after(response, now));
+    if (response.status != 200) throw std::runtime_error(status_text(response.status));
     // The latest listing wins: an upcoming day of a year it lists, but no longer this
     // day (rescinded, or back to a full day), is dropped. Past days, and the rest of a
     // year once Cboe lists only the next, are kept as seen.
@@ -351,7 +386,7 @@ md::Timestamp CboeHolidaySchedule::poll_once(net::HttpClient& http) {
   } catch (const std::exception& e) {
     if (stopping_) return now;
     failure = std::string("cboe holiday schedule: ") + e.what();
-    due_ = now + options_.retry.count() * md::kNanosPerSecond;
+    due_ = now + retry.count() * md::kNanosPerSecond;
   }
   const std::lock_guard lock(error_mutex_);
   error_ = std::move(failure);
@@ -447,9 +482,14 @@ md::Timestamp CboeSettlementQuotations::poll_once(net::HttpClient& http) {
   bool changed = false;
   for (const auto& underlying : underlyings_) {
     const auto index = cboe_soq_index(underlying);
+    auto& refused = refused_[index];
     try {
+      // An index Cboe refuses is left alone until its wait ends, and the reason stands.
+      if (refused.waiting(now)) throw std::runtime_error(status_text(refused.refusing()));
       const auto response = http.get(cboe_soq_history_url(index), {}, options_.timeout, &stopping_);
-      if (response.status != 200) throw std::runtime_error("HTTP " + std::to_string(response.status));
+      if (RefusalBackoff::refusal(response.status)) refused.refused(now, options_.retry, response.status, retry_after(response, now));
+      else refused.succeeded();
+      if (response.status != 200) throw std::runtime_error(status_text(response.status));
       for (auto& row : parse_cboe_soq_history(response.body, underlying, index, since)) {
         auto& held = known_[{row.underlying, row.date}];
         if (held == row) continue;
@@ -615,23 +655,40 @@ std::string CboeDelayedProvider::poll(net::HttpClient& http, const std::string& 
     return parsed;
   };
   auto& page_error = page_error_[underlying];
+  auto& file_wait = file_wait_[underlying];
+  auto& page_wait = page_wait_[underlying];
+  // What the feed reports without a chain: a refusal in plain words first.
+  const auto error = [&](const std::string& reason) {
+    const int status = file_wait.refusing() ? file_wait.refusing() : page_wait.refusing();
+    if (status == 0) return std::runtime_error(reason);
+    return std::runtime_error(status_text(status) + ". This is not a setup mistake: choose another --provider, or run --provider demo (" +
+                              reason + ")");
+  };
   const bool holding = page_until_[underlying] > now;
-  if (holding && now - page_fetched_[underlying] < nanos(options_.page_interval)) {
+  if (holding && (page_wait.waiting(now) || now - page_fetched_[underlying] < nanos(options_.page_interval))) {
     // A page that failed stays the news until one is read again.
-    if (!page_error.empty()) throw std::runtime_error(page_error);
+    if (!page_error.empty()) throw error(page_error);
     return "cboe " + underlying + " (page): waiting for Cboe's next page, about once a minute";
   }
   bool read_page = holding;
-  if (!holding) {
+  if (!holding && file_wait.waiting(now)) {
+    add("CDN file HTTP " + std::to_string(file_wait.refusing()));
+  } else if (!holding) {
     response = http.get(cboe_chain_url(underlying), {}, options_.timeout, cancellation());
+    if (RefusalBackoff::refusal(response.status))
+      file_wait.refused(now, options_.poll_interval, response.status, retry_after(response, now));
+    else
+      file_wait.succeeded();
     if (response.status == 200) {
       chain = parse(response.body);
       have = true;
     } else {
-      add("HTTP " + std::to_string(response.status));
+      add("CDN file HTTP " + std::to_string(response.status));
     }
+  }
+  if (!holding) {
     const bool behind = !have || chain.as_of == 0 || now - chain.as_of > nanos(options_.stale_after);
-    read_page = behind && skip_page_until_[underlying] <= now;
+    read_page = behind && skip_page_until_[underlying] <= now && !page_wait.waiting(now);
     if (behind && !read_page && !page_error.empty()) add(page_error);
   }
   if (read_page) {
@@ -641,6 +698,7 @@ std::string CboeDelayedProvider::poll(net::HttpClient& http, const std::string& 
     const auto embedded = page.status == 200 ? cboe_page_chain(page.body) : std::nullopt;
     if (embedded) {
       page_error.clear();
+      page_wait.succeeded();
       auto from_page = parse(*embedded);
       if (!have || from_page.as_of > chain.as_of) {
         chain = std::move(from_page);
@@ -661,6 +719,10 @@ std::string CboeDelayedProvider::poll(net::HttpClient& http, const std::string& 
       page_error = page.status == 200 ? std::string("quote page without a chain")
                                       : "quote page HTTP " + std::to_string(page.status);
       add(page_error);
+      if (page.status == 200 || RefusalBackoff::refusal(page.status))
+        page_wait.refused(now, std::max(options_.poll_interval, options_.page_interval), page.status, retry_after(page, now));
+      else
+        page_wait.succeeded();
       if (!holding) skip_page_until_[underlying] = now + nanos(options_.page_interval);
     }
   }
@@ -670,7 +732,7 @@ std::string CboeDelayedProvider::poll(net::HttpClient& http, const std::string& 
     have = false;
     add(std::string(source == "page" ? "the quote page" : "the CDN file") + " is older than the chain already published");
   }
-  if (!have) throw std::runtime_error(failed);
+  if (!have) throw error(failed);
   check_cancelled();
   publish_chain(chain, subscription, sink);
   published_[underlying] = chain.as_of;

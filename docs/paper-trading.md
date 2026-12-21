@@ -4436,7 +4436,8 @@ writing it; and must recover to the same account before it replaces the journal.
 final schema 1 record stays as it is, since recovery completes that journal's
 evaluation from it. The rewrite is synced to disk once, when it is whole, rather than
 after every record. The original stays beside it as `FILE.bak` (then `.bak2` and so
-on): move it back to undo, or delete it once you are satisfied. The rewrite has a
+on), a synced copy where the filesystem has no hard links: move it back to undo, or
+delete it once you are satisfied. The rewrite has a
 new hash chain, so replace any head you persisted to anchor the old one.
 `TradingSession::expand` does the reverse, writing every state and snapshot whole
 (schema 2), for audit tools and for returning a journal to an older build.
@@ -5303,7 +5304,8 @@ the official special opening quotation, unless the server is started with
 Indices publishes for SPX (index `SET`), RUT (`RLS`), DJX (`DJS`) and VIX (`VRO`) from
 their daily history
 `https://cdn.cboe.com/api/global/us_indices/daily_prices/SET_History.csv`, at startup
-and every 15 minutes (Cboe's CDN caches it that long), so a date's row is found soon
+and every 15 minutes (Cboe's CDN caches it that long; up to 30 while Cboe refuses the
+client), so a date's row is found soon
 after Cboe publishes it and a restart still finds the last two weeks' values. The
 endpoint was reachable without an account on 2026-10-21; the tests use responses
 recorded then. NDX's quotation is Nasdaq's and is not fetched. A position settles only
@@ -5318,7 +5320,8 @@ date's row arrives, with source `published_soq`, provider `cboe`, the `index`, `
 and `url`. Past the lookback without one, or when the server runs without
 `--am-settlement cboe`, they show
 `manual`, and an import before the fetch still settles exactly once: manual import
-remains the fallback for a fetch that fails or a value Cboe has not published. Demo and
+remains the fallback for a fetch that fails or a value Cboe has not published. The server
+prints a failing fetch's reason once on stderr, with how to import by hand. Demo and
 replay accounts keep their opening print.
 
 How long after the open Cboe posts a date's row in the history CSV has not been

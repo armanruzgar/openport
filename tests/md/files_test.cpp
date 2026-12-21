@@ -175,4 +175,41 @@ TEST(Files, PrivateDirectoriesAreOwnerOnlyAndExistingOnesKeepTheirMode) {
   EXPECT_TRUE(error);
   EXPECT_THROW(md::create_private_directories(dir.path / "file" / "below"), std::filesystem::filesystem_error);
 }
+
+void no_hard_links(const std::filesystem::path&, const std::filesystem::path&, std::error_code& ec) {
+  ec = std::make_error_code(std::errc::operation_not_supported);
+}
+
+// exFAT, FAT and some network mounts have no hard links.
+TEST(Files, PublishesWithoutHardLinksAndNeverOverATakenName) {
+  Directory dir;
+  put(dir.path / "staged", "whole", 0600);
+  EXPECT_FALSE(md::publish_exclusive(dir.path / "staged", dir.path / "day", no_hard_links));
+  EXPECT_EQ(contents(dir.path / "day"), "whole");
+  EXPECT_FALSE(std::filesystem::exists(dir.path / "staged")) << "moved, not copied";
+  put(dir.path / "staged", "later", 0600);
+  for (const md::LinkFile& link : {md::LinkFile(no_hard_links), md::LinkFile()})
+    EXPECT_EQ(md::publish_exclusive(dir.path / "staged", dir.path / "day", link), std::errc::file_exists);
+  EXPECT_EQ(contents(dir.path / "day"), "whole");
+  EXPECT_EQ(contents(dir.path / "staged"), "later");
+}
+
+TEST(Files, KeepsASecondNameByALinkOrACopy) {
+  Directory dir;
+  const std::string text(200'000, 'x');
+  put(dir.path / "journal", text, 0600);
+  md::link_or_copy(dir.path / "journal", dir.path / "linked");
+  EXPECT_EQ(std::filesystem::hard_link_count(dir.path / "journal"), 2U);
+  md::link_or_copy(dir.path / "journal", dir.path / "copied", no_hard_links);
+  EXPECT_EQ(std::filesystem::hard_link_count(dir.path / "journal"), 2U);
+  EXPECT_EQ(contents(dir.path / "copied"), text);
+  EXPECT_EQ(mode_of(dir.path / "copied"), 0600U);
+  put(dir.path / "taken", "kept", 0600);
+  for (const md::LinkFile& link : {md::LinkFile(no_hard_links), md::LinkFile()})
+    EXPECT_THROW(md::link_or_copy(dir.path / "journal", dir.path / "taken", link), std::filesystem::filesystem_error);
+  EXPECT_EQ(contents(dir.path / "taken"), "kept");
+  EXPECT_THROW(md::link_or_copy(dir.path / "missing", dir.path / "none", no_hard_links), std::filesystem::filesystem_error);
+  EXPECT_FALSE(std::filesystem::exists(dir.path / "none"));
+  EXPECT_EQ(contents(dir.path / "journal"), text);
+}
 }  // namespace

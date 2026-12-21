@@ -624,7 +624,7 @@ JournalCompaction compact_journal(const std::filesystem::path& file, const FileJ
       throw TradingError(Reason::JOURNAL_CORRUPT, "the rewrite does not recover to the same account");
     auto backup = std::filesystem::path(file.string() + ".bak");
     for (int n = 2; std::filesystem::exists(backup); ++n) backup = file.string() + ".bak" + std::to_string(n);
-    std::filesystem::create_hard_link(file, backup);
+    md::link_or_copy(file, backup);  // The original stays in place until the rename.
     std::filesystem::rename(temporary, file);
     sync_directory(std::filesystem::absolute(file).parent_path());
     result.backup = backup;

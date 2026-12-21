@@ -33,6 +33,10 @@ struct BacktestRequest {
 /// CLI manifests may supply paths relative to their directory.
 [[nodiscard]] BacktestRequest parse_backtest(const nlohmann::json& body, const nlohmann::json& catalogue,
     const std::vector<providers::Scenario>& scenarios, const std::filesystem::path& recordings, bool confined = true);
+/// The names of the recordings in `directory`, one per trading date, for its days in order.
+/// A file without market data of the date it was recorded on, as an outage used to leave,
+/// is skipped with a line in `notes`; two files of one date are refused by name.
+[[nodiscard]] std::vector<std::string> backtest_recordings(const std::filesystem::path& directory, std::vector<std::string>& notes);
 /// The directory must be new. Journal paths in the report are relative to it.
 /// Progress counts finished independent days, then days consumed by attempts.
 [[nodiscard]] nlohmann::json run_backtest(const BacktestRequest& request, const std::filesystem::path& directory,

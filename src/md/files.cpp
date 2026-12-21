@@ -4,6 +4,7 @@
 #include <array>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -33,6 +34,27 @@ bool write_all(int fd, std::string_view bytes) noexcept {
     bytes.remove_prefix(static_cast<std::size_t>(written));
   }
   return true;
+}
+/// Renames without ever replacing `to`. Where the system cannot promise that (an older
+/// kernel, or a filesystem without the flag), it renames only while `to` is absent:
+/// recordings are published under names unique to their writer.
+std::error_code rename_exclusive(const std::filesystem::path& from, const std::filesystem::path& to) {
+#if defined(__APPLE__) && defined(RENAME_EXCL)
+  if (::renamex_np(from.c_str(), to.c_str(), RENAME_EXCL) == 0) return {};
+  const std::error_code refused(errno, std::generic_category());
+#elif defined(__linux__) && defined(RENAME_NOREPLACE)
+  if (::renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) return {};
+  const std::error_code refused(errno, std::generic_category());
+#else
+  const auto refused = std::make_error_code(std::errc::function_not_supported);
+#endif
+  if (refused != std::errc::invalid_argument && refused != std::errc::function_not_supported &&
+      refused != std::errc::not_supported && refused != std::errc::operation_not_supported)
+    return refused;
+  std::error_code ec;
+  if (std::filesystem::exists(std::filesystem::symlink_status(to, ec))) return std::make_error_code(std::errc::file_exists);
+  std::filesystem::rename(from, to, ec);
+  return ec;
 }
 constexpr mode_t owner_only(mode_t mode) { return static_cast<mode_t>(mode & S_IRWXU); }
 }  // namespace
@@ -165,6 +187,39 @@ std::optional<std::filesystem::path> cut_torn_tail(const std::filesystem::path& 
   auto copy = keep_copy(file, "torn");
   if (::ftruncate(fd, static_cast<off_t>(keep)) != 0 || !full_sync(fd)) fail("cannot cut the torn line of", file, errno);
   return copy;
+}
+
+std::error_code publish_exclusive(const std::filesystem::path& from, const std::filesystem::path& to, const LinkFile& link) {
+  std::error_code ec;
+  if (link) link(from, to, ec);
+  else std::filesystem::create_hard_link(from, to, ec);
+  if (!ec || ec == std::errc::file_exists) return ec;
+  return rename_exclusive(from, to);
+}
+
+void link_or_copy(const std::filesystem::path& from, const std::filesystem::path& to, const LinkFile& link) {
+  std::error_code ec;
+  if (link) link(from, to, ec);
+  else std::filesystem::create_hard_link(from, to, ec);
+  if (!ec) return;
+  if (ec != std::errc::file_exists) {
+    const int source = ::open(from.c_str(), O_RDONLY | O_CLOEXEC);
+    const int copy = source < 0 ? -1 : ::open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    ec = copy < 0 ? std::error_code(errno, std::generic_category()) : std::error_code();
+    std::array<char, 1 << 16> buffer;
+    while (copy >= 0 && !ec) {
+      const auto count = ::read(source, buffer.data(), buffer.size());
+      if (count < 0 && errno == EINTR) continue;
+      if (count > 0 && write_all(copy, {buffer.data(), static_cast<std::size_t>(count)})) continue;
+      if (count != 0 || !full_sync(copy)) ec = std::error_code(errno, std::generic_category());
+      break;
+    }
+    if (source >= 0) ::close(source);
+    if (copy >= 0) ::close(copy);
+    if (copy >= 0 && ec) ::unlink(to.c_str());
+    if (!ec) return;
+  }
+  throw std::filesystem::filesystem_error("cannot keep a copy", from, to, ec);
 }
 
 void create_private_directories(const std::filesystem::path& directory, std::error_code& error) noexcept {

@@ -416,7 +416,12 @@ recordings use the same `.oprec` format and follow the same replay path:
 Supply 1–252 days with distinct, increasing trading dates. Each recording must
 contain one trading day. Partial recordings are accepted; results retain their
 first and last observed market times and do not imply full-session coverage.
-`--recordings` selects `.oprec` files ordered by header start time, then filename. `--scenarios N --seed S` cycles regular scenarios in
+`--recordings` selects `.oprec` files ordered by header start time, then filename. A file
+a server recorded overnight opens with the previous date's last snapshots, which join
+the first batch of its own date. A file without market data of the date it was recorded
+on is skipped with a note on stderr. A restart within a date leaves two files of it; since
+a backtest day is one file, the error names both: move one out of the directory, or list
+the files to play with `--days`. `--scenarios N --seed S` cycles regular scenarios in
 catalogue order, starting at the first scenario's configured date and advancing
 one business day per entry. Seeds are S, S+1, …; overflow is refused. The API also
 accepts `scenario: ID` to repeat one scenario. Individual manifest entries can

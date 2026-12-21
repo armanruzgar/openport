@@ -14518,7 +14518,15 @@
             "$ref": "#/components/schemas/EvaluationStatus"
           },
           "started": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Market time the attempt started; null until the account has had market data."
           },
           "starting_balance": {
             "$ref": "#/components/schemas/Money"
@@ -14609,7 +14617,15 @@
             ]
           },
           "day": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The trading date the attempt is in; null until the account has had market data."
           },
           "day_open_equity": {
             "$ref": "#/components/schemas/Money"
@@ -14691,7 +14707,15 @@
             "type": "number"
           },
           "cycle_started": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Market time the payout cycle started; null until the account has had market data."
           },
           "payouts": {
             "type": "array",
@@ -15248,10 +15272,26 @@
             ]
           },
           "started": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Market time the attempt started; null when it ended before any market data."
           },
           "ended": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Market time the attempt ended; null when it ended before any market data."
           },
           "starting_balance": {
             "$ref": "#/components/schemas/Money"
@@ -15402,7 +15442,15 @@
             "type": "string"
           },
           "time": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account's market time; null until the account has had market data."
           },
           "rules": {
             "$ref": "#/components/schemas/AccountRules"
@@ -18946,7 +18994,15 @@
             "type": "string"
           },
           "time": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account's market time; null until the account has had market data."
           },
           "cash": {
             "$ref": "#/components/schemas/Money"
@@ -19431,7 +19487,15 @@
         "type": "object",
         "properties": {
           "time": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account's market time; null until the account has had market data."
           },
           "breach": {
             "$ref": "#/components/schemas/Breach"
@@ -20579,7 +20643,15 @@
         "type": "object",
         "properties": {
           "until": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null until the account has had market data."
           },
           "sigma": {
             "anyOf": [
@@ -20680,7 +20752,15 @@
             ]
           },
           "time": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null until the account has had market data."
           },
           "pnl": {
             "type": "array",
@@ -20839,7 +20919,15 @@
             "type": "string"
           },
           "time": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account's market time; null until the account has had market data."
           },
           "underlying": {
             "anyOf": [
@@ -33123,7 +33211,15 @@
             "type": "string"
           },
           "time": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account's market time; null until the account has had market data."
           },
           "mode": {
             "type": "string",
@@ -33406,7 +33502,15 @@
             "type": "string"
           },
           "time": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account's market time; null until the account has had market data."
           },
           "stress": {
             "type": "array",
@@ -36433,7 +36537,15 @@
             "type": "string"
           },
           "time": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account's market time; null until the account has had market data."
           },
           "scope": {
             "type": "string"

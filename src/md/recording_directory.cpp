@@ -3,12 +3,10 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
-#include <fcntl.h>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -30,6 +28,8 @@ class Discard final : public EventSink {
 };
 /// Underlyings whose latest quote and close a new day repeats, bounded like contracts.
 constexpr std::size_t kUnderlyingLimit = 100'000;
+/// Days a contract stays in new files after its expiry, while it can await settlement.
+constexpr int kExpiredDays = 7;
 /// The market time a streaming replay batches an event by; zero for the rest.
 Timestamp quoted_at(const Event& event) {
   if (const auto* quote = std::get_if<OptionQuote>(&event)) return quote->ts;
@@ -52,39 +52,6 @@ std::uint64_t folder_bytes(const std::filesystem::path& folder) {
     }
   }
   return bytes;
-}
-/// Renames without ever replacing `to`. Where the system cannot promise that (an older
-/// kernel, or a filesystem without the flag), it renames only while `to` is absent:
-/// a published name carries its writer's unique staging suffix.
-std::error_code rename_exclusive(const std::filesystem::path& from, const std::filesystem::path& to) {
-#if defined(__APPLE__) && defined(RENAME_EXCL)
-  if (::renamex_np(from.c_str(), to.c_str(), RENAME_EXCL) == 0) return {};
-  const std::error_code refused(errno, std::generic_category());
-#elif defined(__linux__) && defined(RENAME_NOREPLACE)
-  if (::renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) return {};
-  const std::error_code refused(errno, std::generic_category());
-#else
-  const auto refused = std::make_error_code(std::errc::function_not_supported);
-#endif
-  if (refused != std::errc::invalid_argument && refused != std::errc::function_not_supported &&
-      refused != std::errc::not_supported && refused != std::errc::operation_not_supported)
-    return refused;
-  std::error_code ec;
-  if (std::filesystem::exists(std::filesystem::symlink_status(to, ec))) return std::make_error_code(std::errc::file_exists);
-  std::filesystem::rename(from, to, ec);
-  return ec;
-}
-/// Publishes a staged file as `to` without ever replacing a file there, so a competing
-/// writer can never replace a day: a hard link, or an exclusive rename on filesystems
-/// without hard links (exFAT, FAT and some network mounts).
-std::error_code publish_exclusive(const std::filesystem::path& from, const std::filesystem::path& to,
-                                  const std::function<void(const std::filesystem::path&, const std::filesystem::path&,
-                                                           std::error_code&)>& hook) {
-  std::error_code ec;
-  if (hook) hook(from, to, ec);
-  else std::filesystem::create_hard_link(from, to, ec);
-  if (!ec || ec == std::errc::file_exists) return ec;
-  return rename_exclusive(from, to);
 }
 }
 struct RecordingDirectory::Impl {
@@ -130,6 +97,9 @@ struct RecordingDirectory::Impl {
   }
   void open(Timestamp time) {
     date = trading_date(time);
+    std::erase_if(contracts, [&](const auto& entry) {
+      return days_since_epoch(entry.second.contract.expiry) + kExpiredDays < days_since_epoch(date);
+    });
     header.started = time;
     stamp = time;
     auto pattern = (directory / ".record-XXXXXX").string();
@@ -139,6 +109,11 @@ struct RecordingDirectory::Impl {
     final = directory / (name + "-" + format_date(date) + "-" + std::to_string(time) + "-" + suffix + ".oprec");
     recording = std::make_unique<RecordingSink>(temporary / "day.oprec", header, discard, options.recording);
     received = 0;
+    ids.assign(kRecordingContractIdLimit, false);
+    next_id = 0;
+    for (const auto& [id, known] : contracts)
+      if (id < kRecordingContractIdLimit) ids[id] = true;
+    for (auto& [id, known] : contracts) known.stored = id < kRecordingContractIdLimit ? id : free_id();
     carry();
   }
   /// A new day opens with what the feed has already sent, so it replays alone as the
@@ -148,7 +123,7 @@ struct RecordingDirectory::Impl {
   void carry() {
     std::vector<Event> values;
     for (const auto& [id, known] : contracts) {
-      recording->publish(ContractDefinition{id, known.contract});
+      store(ContractDefinition{id, known.contract});
       if (known.quote) values.emplace_back(*known.quote);
       if (known.interest) values.emplace_back(*known.interest);
       if (known.volume) values.emplace_back(*known.volume);
@@ -164,7 +139,44 @@ struct RecordingDirectory::Impl {
       return quoted_at(a) < quoted_at(b);
     });
     if (newest != values.end()) std::iter_swap(values.begin(), newest);
-    for (auto& value : values) recording->publish(std::move(value));
+    for (auto& value : values) store(std::move(value));
+  }
+  /// A file id no contract of this file has.
+  InstrumentId free_id() {
+    while (next_id < kRecordingContractIdLimit && ids[next_id]) ++next_id;
+    if (next_id >= kRecordingContractIdLimit) throw std::runtime_error("recording: a day cannot hold more than 500000 contracts");
+    ids[next_id] = true;
+    return next_id++;
+  }
+  /// Writes an event to the day's file under its contract's id there. One of a contract
+  /// the file does not define, as after its expiry, is left out.
+  void store(Event event) {
+    const bool known = std::visit([&](auto& value) {
+      if constexpr (requires { value.id; }) {
+        const auto found = contracts.find(value.id);
+        if (found == contracts.end()) return false;
+        value.id = found->second.stored;
+      }
+      return true;
+    }, event);
+    if (known) recording->publish(std::move(event));
+  }
+  /// Whether an event is market data this date's file is kept for: not the feed's status,
+  /// a contract's terms, a heartbeat, an underlying's quote sent again unchanged, or a
+  /// snapshot still of an earlier date. Ask before remember().
+  bool market_data(const Event& event) const {
+    return std::visit([&](const auto& value) {
+      using T = std::decay_t<decltype(value)>;
+      if constexpr (std::is_same_v<T, ProviderStatus> || std::is_same_v<T, ContractDefinition> ||
+                    std::is_same_v<T, SnapshotHeartbeat>) return false;
+      else if constexpr (std::is_same_v<T, SnapshotComplete>) return !(trading_date(value.ts) < date);
+      else if constexpr (std::is_same_v<T, UnderlyingQuote>) {
+        const auto spot = spots.find(value.symbol);
+        if (spot == spots.end() || !spot->second.quote) return true;
+        const auto& last = *spot->second.quote;
+        return last.ts != value.ts || last.bid != value.bid || last.ask != value.ask || last.last != value.last;
+      } else return true;
+    }, event);
   }
   /// Keeps what the next day's file opens with, as a chain book holds it: the last
   /// quote, open interest and Greeks, the newest valid volume and the latest close.
@@ -172,9 +184,12 @@ struct RecordingDirectory::Impl {
     std::visit([&](const auto& value) {
       using T = std::decay_t<decltype(value)>;
       if constexpr (std::is_same_v<T, ContractDefinition>) {
-        if (contracts.size() >= 500'000 && !contracts.contains(value.id))
-          throw std::runtime_error("recording: contract cache limit exceeded");
-        contracts[value.id].contract = value.contract;
+        const auto [known, added] = contracts.try_emplace(value.id);
+        known->second.contract = value.contract;
+        if (!added) return;
+        const bool free = value.id < kRecordingContractIdLimit && !ids[value.id];
+        if (free) ids[value.id] = true;
+        known->second.stored = free ? value.id : free_id();
       } else if constexpr (std::is_same_v<T, OptionQuote> || std::is_same_v<T, OpenInterest> ||
                            std::is_same_v<T, OptionVolume> || std::is_same_v<T, VendorGreeks>) {
         const auto found = contracts.find(value.id);
@@ -198,7 +213,7 @@ struct RecordingDirectory::Impl {
     if (!recording) return;
     recording->close();
     if (!recording->error().empty()) throw std::runtime_error(recording->error());
-    // Nothing arrived on this date: what it carried over is no day of its own.
+    // No market data arrived on this date: what it carried over is no day of its own.
     if (received == 0) {
       cleanup();
       return;
@@ -386,6 +401,7 @@ struct RecordingDirectory::Impl {
   std::unique_ptr<RecordingSink> recording;
   struct Known {
     OptionContract contract;
+    InstrumentId stored = 0;  ///< its id in this day's file
     std::optional<OptionQuote> quote;
     std::optional<OpenInterest> interest;
     std::optional<OptionVolume> volume;
@@ -397,7 +413,9 @@ struct RecordingDirectory::Impl {
   };
   std::map<InstrumentId, Known> contracts;
   std::map<std::string, Spot> spots;
-  std::uint64_t received = 0;  ///< events this day's file has from the feed, not carried
+  std::vector<bool> ids;     ///< those this day's file uses
+  InstrumentId next_id = 0;  ///< where the search for a free one goes on
+  std::uint64_t received = 0;  ///< market data this day's file has from the feed, not carried
   std::string name, failure, warning;
   Date date;
   bool closed = false;
@@ -424,10 +442,10 @@ void RecordingDirectory::publish(Event event) {
   p.roll(p.stamp);
   if (p.failure.empty()) {
     try {
+      p.received += p.market_data(event);
       p.remember(event);
-      p.recording->publish(event);
+      p.store(event);
       if (!p.recording->error().empty()) throw std::runtime_error(p.recording->error());
-      ++p.received;
     } catch (const std::exception& error) { p.fail(error.what()); }
   }
   p.downstream.publish(std::move(event));

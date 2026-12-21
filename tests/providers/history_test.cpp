@@ -821,4 +821,43 @@ TEST(HistoryImport, CliSourcesForwardTradeVenuesAndReceiptClocks) {
   EXPECT_THROW((void)providers::make_history_source("databento", std::make_unique<test::HttpStub>(), [](auto) {}),
                std::invalid_argument);
 }
+
+// A disk without hard links (exFAT, FAT, some network mounts) failed the import at its
+// last step and deleted it, although Databento bills for the history it holds.
+TEST(HistoryImport, PublishesWithoutHardLinks) {
+  test::RecordingFile file;
+  test::HttpStub http;
+  theta_responses(http);
+  auto source = providers::theta_history(http, [](auto) {});
+  const auto path = providers::import_day(request(file.directory), *source, kToday, {},
+      [](const std::filesystem::path&, const std::filesystem::path&, std::error_code& ec) {
+        ec = std::make_error_code(std::errc::operation_not_supported);
+      });
+  EXPECT_EQ(path, file.directory / "thetadata-2026-09-22-imported.oprec");
+  EXPECT_FALSE(events_of<md::OptionQuote>(read(path)).empty());
+  for (const auto& entry : std::filesystem::directory_iterator(file.directory))
+    EXPECT_EQ(entry.path(), path) << "the staging folder is gone";
+}
+TEST(HistoryImport, AnImportThatCannotBePublishedIsKeptAndNamed) {
+  test::RecordingFile file;
+  test::HttpStub http;
+  theta_responses(http);
+  auto source = providers::theta_history(http, [](auto) {});
+  std::string message;
+  try {
+    // Another import took the name meanwhile.
+    (void)providers::import_day(request(file.directory), *source, kToday, {},
+        [](const std::filesystem::path&, const std::filesystem::path& to, std::error_code& ec) {
+          { std::ofstream output(to); output << "other"; }
+          ec = std::make_error_code(std::errc::file_exists);
+        });
+  } catch (const std::runtime_error& error) { message = error.what(); }
+  std::filesystem::path kept;
+  for (const auto& entry : std::filesystem::directory_iterator(file.directory))
+    if (entry.path().filename().string().starts_with(".import-")) kept = entry.path() / "day.oprec";
+  ASSERT_FALSE(kept.empty()) << message;
+  EXPECT_NE(message.find("the complete recording is kept at " + kept.string()), std::string::npos) << message;
+  EXPECT_FALSE(events_of<md::OptionQuote>(read(kept)).empty());
+  EXPECT_EQ(std::filesystem::file_size(file.directory / "thetadata-2026-09-22-imported.oprec"), 5U);
+}
 }  // namespace

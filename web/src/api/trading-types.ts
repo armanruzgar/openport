@@ -433,8 +433,8 @@ export interface AttemptSummary {
   attempt: number
   plan_id?: string | null
   plan: string | null
-  started: string
-  ended: string
+  started: string | null
+  ended: string | null
   starting_balance: Money
   final_equity: Money
   status: EvaluationStatus
@@ -1534,7 +1534,7 @@ export interface Breach {
 export interface ProfileLevel { percent: number; points: number | null; price: number | null; touch_probability: number | null }
 export interface ProfileHorizon {
   /** When touch odds and the cone are measured to: today's close for today's curve, else the curve's date. */
-  until: string
+  until: string | null
   sigma: number | null
   one_sd: PriceRange | null
   two_sd: PriceRange | null
@@ -1854,7 +1854,7 @@ export interface StressResult {
 }
 export interface HistoricalRisk {
   account_version: string
-  time: string
+  time: string | null
   stress: StressResult[]
   sticky_strike: TailRisk
   atm_vol_change: TailRisk

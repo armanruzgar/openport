@@ -195,6 +195,26 @@ TEST(Massive, MissingQuoteClearsPreviouslyPublishedPrices) {
   EXPECT_EQ(quotes[0].bid + quotes[0].ask, 0);
 }
 
+// A plan without the underlying's entitlement sends no time for it. Passed on as the
+// snapshot's, 0 vouched for nothing: unchanged quotes went stale and a replay of the
+// recording never analysed the chain.
+TEST(Massive, ASnapshotWithoutTheUnderlyingsTimeTakesItsNewestQuotes) {
+  std::string body(kPage);
+  body.replace(body.find(R"("last_updated": 1790103279000000000,)"), 36, "");
+  auto page = providers::parse_massive_chain_page(body);
+  ASSERT_EQ(page.underlying_ts, 0);
+  providers::MassiveProvider provider({.api_key = "test"});
+  Collector sink;
+  provider.publish_chain("SPX", page.contracts, page.underlying_price, page.underlying_ts, {}, sink);
+  EXPECT_EQ(sink.all<md::SnapshotComplete>().at(0).ts, 1790103279803625000);
+  EXPECT_EQ(sink.all<md::UnderlyingQuote>().at(0).ts, 0) << "the spot's own time stays unknown";
+  sink.events.clear();
+  page.contracts.erase(page.contracts.begin());
+  provider.publish_chain("SPX", page.contracts, page.underlying_price, page.underlying_ts, {}, sink);
+  ASSERT_EQ(sink.all<md::OptionQuote>().size(), 1u);
+  EXPECT_EQ(sink.all<md::OptionQuote>()[0].ts, 1790103279000000000) << "retired at a known time";
+}
+
 TEST(Massive, FailedPaginationDoesNotRetireTheLastCompleteSnapshot) {
   providers::MassiveProvider provider({.api_key = "test"});
   auto page = providers::parse_massive_chain_page(kPage);

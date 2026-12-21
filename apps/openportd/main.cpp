@@ -1130,6 +1130,8 @@ int run(int argc, char** argv) {
   std::string candle_error;
   std::string breaker_error;
   std::string earnings_error;
+  std::string soq_error;
+  startup::FeedReport feed_report;
   std::uint64_t ticks = 0;
   auto report = [](const std::string& error, std::string& reported) {
     if (!error.empty() && error != reported) std::fprintf(stderr, "openportd: %s\n", error.c_str());
@@ -1144,11 +1146,16 @@ int run(int argc, char** argv) {
     engine.roll_recording();
     report(engine.recording_error(), recording_error);
     report(engine.recording_warning(), recording_warning);
-    report(engine.status().circuit_breaker.error, breaker_error);
+    const auto status = engine.status();
+    report(status.circuit_breaker.error, breaker_error);
+    // A failed recording marks every feed as failed; that error is reported above.
+    if (recording_error.empty())
+      for (const auto& line : feed_report.update(status.underlyings)) std::fprintf(stderr, "openportd: %s\n", line.c_str());
     if (history) report(history->error(), history_error);
     if (proxy_history) report(proxy_history->error(), proxy_error);
     if (engine_options.series) report(engine_options.series->status(md::now()).last_error, series_error);
     if (holidays) report(holidays->error(), holidays_error);
+    if (soq) report(startup::opening_quotation_notice(soq->error()), soq_error);
     if (dividends) report(dividends->error(), dividends_error);
     report(candles->error(), candle_error);
     // Each minute: implied moves before the calendar's earnings events, realized ones after.
@@ -1161,6 +1168,7 @@ int run(int argc, char** argv) {
   if (history) history->stop();
   if (proxy_history) proxy_history->stop();
   if (holidays) holidays->stop();
+  if (soq) soq->stop();
   if (dividends) dividends->stop();
   engine.stop();
   candles->flush();
@@ -1237,15 +1245,10 @@ int backtest_cli(int argc, char** argv) {
     base = std::filesystem::absolute(args.at("--days")).parent_path();
   } else if (args.contains("--recordings")) {
     base = std::filesystem::absolute(args.at("--recordings"));
-    std::vector<std::pair<md::Timestamp, std::string>> files;
-    for (const auto& entry : std::filesystem::directory_iterator(base)) {
-      if (!entry.is_regular_file() || entry.path().extension() != ".oprec") continue;
-      md::RecordingReader reader(entry.path());
-      files.emplace_back(reader.header().started, entry.path().filename().string());
-    }
-    std::sort(files.begin(), files.end());
+    std::vector<std::string> notes;
     body["days"] = json::array();
-    for (const auto& [time, file] : files) { (void)time; body["days"].push_back({{"file", file}}); }
+    for (const auto& file : server::backtest_recordings(base, notes)) body["days"].push_back({{"file", file}});
+    for (const auto& note : notes) std::fprintf(stderr, "openportd: %s\n", note.c_str());
   } else {
     body["scenarios"] = providers::parse_integer(args.at("--scenarios"), "--scenarios", 1, 252);
     if (!args.contains("--seed")) throw std::invalid_argument("--scenarios requires --seed");

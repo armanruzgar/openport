@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <limits>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -597,6 +598,90 @@ TEST(Cboe, AFailedQuotePageNeitherEndsTheHoldNorBringsBackTheStaleFile) {
   EXPECT_EQ(fetched(), (std::vector<std::string>{"file", "page"}));
 }
 
+// Cboe can refuse a client outright. The provider asks less and less often, says so in
+// plain words, and starts over once Cboe answers.
+TEST(Cboe, ARefusedClientBacksOffAndSaysThatCboeRefusesIt) {
+  const auto start = utc("2026-09-24 15:04:13");
+  md::Timestamp now = start;
+  providers::CboeDelayedProvider::Options options;
+  options.clock = [&] { return now; };
+  providers::CboeDelayedProvider provider(options);
+  bool refusing = true;
+  test::HttpStub http;
+  std::vector<md::Timestamp> files, pages;  // seconds since the start
+  http.respond = [&](std::string_view url) {
+    const bool file = url.find("cdn-api.cboe.com") != std::string_view::npos;
+    (file ? files : pages).push_back((now - start) / md::kNanosPerSecond);
+    if (!refusing) return net::HttpResponse{200, restamped(kChain, "2026-09-24 15:04:00")};
+    return file ? net::HttpResponse{403, "<html>blocked</html>"} : net::HttpResponse{200, "<html>checking your browser</html>"};
+  };
+  const md::Subscription subscription{{"SPX"}, 0, 0.0};
+  Collector sink;
+  std::set<std::string> messages;
+  const auto poll = [&] {
+    sink.events.clear();
+    provider.poll_once(http, "SPX", subscription, sink);
+    return sink.all<md::ProviderStatus>().back();
+  };
+  for (; now < start + 3 * 3600 * md::kNanosPerSecond; now += 15 * md::kNanosPerSecond) {
+    const auto status = poll();
+    ASSERT_EQ(status.state, md::FeedState::Error);
+    messages.insert(status.message);
+  }
+  EXPECT_EQ(messages, (std::set<std::string>{
+      "cboe SPX: Cboe is refusing this client's requests (HTTP 403). This is not a setup mistake: choose another "
+      "--provider, or run --provider demo (CDN file HTTP 403; quote page without a chain)"}))
+      << "one unchanging message, however often it is retried";
+  EXPECT_EQ(files, (std::vector<md::Timestamp>{0, 15, 45, 105, 225, 465, 945, 1905, 3705, 5505, 7305, 9105}));
+  EXPECT_EQ(pages, (std::vector<md::Timestamp>{0, 45, 135, 315, 675, 1395, 2835, 4635, 6435, 8235, 10035}));
+  // Cboe answers again: the next request succeeds, and a later refusal starts over.
+  refusing = false;
+  now = start + 4 * 3600 * md::kNanosPerSecond;
+  files.clear();
+  EXPECT_EQ(poll().state, md::FeedState::Delayed);
+  EXPECT_FALSE(sink.all<md::OptionQuote>().empty());
+  refusing = true;
+  for (int i = 0; i < 4; ++i) {
+    now += 15 * md::kNanosPerSecond;
+    EXPECT_EQ(poll().state, md::FeedState::Error);
+  }
+  EXPECT_EQ(files, (std::vector<md::Timestamp>{14400, 14415, 14430, 14460}));
+}
+
+TEST(Cboe, ARefusalWaitsAsLongAsRetryAfterSaysAndLeavesTheOtherSourceAlone) {
+  for (const std::string after : {"7200", "Thu, 24 Sep 2026 17:04:13 GMT"}) {
+    SCOPED_TRACE(after);
+    const auto start = utc("2026-09-24 15:04:13");
+    md::Timestamp now = start;
+    providers::CboeDelayedProvider::Options options;
+    options.clock = [&] { return now; };
+    providers::CboeDelayedProvider provider(options);
+    test::HttpStub http;
+    std::vector<md::Timestamp> files;
+    std::size_t pages = 0;
+    http.respond = [&](std::string_view url) {
+      if (url.find("cdn-api.cboe.com") == std::string_view::npos) {
+        ++pages;
+        const auto stamp = md::format_timestamp(now - 30 * md::kNanosPerSecond);
+        return net::HttpResponse{200, page(restamped(kChain, stamp.substr(11, 8)))};
+      }
+      files.push_back((now - start) / md::kNanosPerSecond);
+      net::HttpResponse refused{429, ""};
+      refused.headers.emplace_back("Retry-After", after);
+      return refused;
+    };
+    const md::Subscription subscription{{"SPX"}, 0, 0.0};
+    Collector sink;
+    for (; now <= start + 7200 * md::kNanosPerSecond; now += 15 * md::kNanosPerSecond) {
+      sink.events.clear();
+      provider.poll_once(http, "SPX", subscription, sink);
+      ASSERT_EQ(sink.all<md::ProviderStatus>().back().state, md::FeedState::Delayed) << "the quote page still serves the chain";
+    }
+    EXPECT_EQ(files, (std::vector<md::Timestamp>{0, 7200}));
+    EXPECT_GT(pages, 100u);
+  }
+}
+
 TEST(CboeCharts, UrlsFollowTheChainConvention) {
   EXPECT_EQ(providers::cboe_chart_url("SPX", providers::CboeChart::Intraday),
             "https://cdn-api.cboe.com/api/global/delayed_quotes/charts/intraday/_SPX.json");
@@ -676,7 +761,7 @@ TEST(CboeCharts, HistoryFetchesWhatIsDueAndBacksOffFromMissingFiles) {
   EXPECT_EQ(received[0], std::make_tuple(std::string("SPX"), providers::CboeChart::Intraday, std::size_t{3}));
   EXPECT_EQ(received[1], std::make_tuple(std::string("SPX"), providers::CboeChart::Daily, std::size_t{3}));
   EXPECT_EQ(next, clock + md::kNanosPerMinute);
-  EXPECT_NE(history.error().find("cboe XYZ minute bars: Cboe publishes no chart (HTTP 403)"), std::string::npos);
+  EXPECT_NE(history.error().find("cboe XYZ minute bars: Cboe publishes no chart, or is refusing this client's requests (HTTP 403)"), std::string::npos);
 
   // A minute later only the session's minute bars are due; XYZ waits an hour.
   clock += md::kNanosPerMinute;
@@ -710,7 +795,7 @@ TEST(CboeCharts, HistoryRetriesAServerErrorAfterAMinute) {
   providers::CboeChartHistory history(
       {"SPX"}, [&](const std::string&, providers::CboeChart, std::vector<md::Bar>) { ++received; }, options);
   test::HttpStub http;
-  for (const int status : {500, 502, 503, 429}) {
+  for (const int status : {500, 502, 503}) {
     SCOPED_TRACE(status);
     http.respond = [status](std::string_view) { return net::HttpResponse{status, "unavailable"}; };
     EXPECT_EQ(history.poll_once(http), clock + md::kNanosPerMinute);
@@ -724,7 +809,36 @@ TEST(CboeCharts, HistoryRetriesAServerErrorAfterAMinute) {
   EXPECT_EQ(history.poll_once(http), clock + 3600 * md::kNanosPerSecond);
   EXPECT_EQ(received, 1u);
   EXPECT_TRUE(history.error().empty()) << history.error();
-  EXPECT_EQ(http.urls.size(), 5u);
+  EXPECT_EQ(http.urls.size(), 4u);
+}
+
+TEST(CboeCharts, HistoryBacksOffWhileCboeLimitsOrRefusesTheClient) {
+  md::Timestamp clock = md::new_york_to_utc({2026, 9, 22}, 11, 0);
+  providers::CboeChartHistory::Options options;
+  options.daily_only = true;
+  options.clock = [&] { return clock; };
+  providers::CboeChartHistory history({"SPX"}, [](const std::string&, providers::CboeChart, std::vector<md::Bar>) {}, options);
+  test::HttpStub http;
+  net::HttpResponse answer{429, ""};
+  http.respond = [&](std::string_view) { return answer; };
+  const auto wait = [&] {
+    const auto next = history.poll_once(http);
+    const auto minutes = (next - clock) / md::kNanosPerMinute;
+    clock = next;
+    return minutes;
+  };
+  std::vector<std::int64_t> waits;
+  for (int i = 0; i < 7; ++i) waits.push_back(wait());
+  EXPECT_EQ(waits, (std::vector<std::int64_t>{1, 2, 4, 8, 16, 30, 30}));
+  EXPECT_EQ(history.error(), "cboe SPX daily bars: Cboe is limiting this client's requests (HTTP 429)");
+  answer = net::HttpResponse{200, std::string(kDaily)};
+  EXPECT_EQ(wait(), 60);
+  answer = net::HttpResponse{429, ""};
+  EXPECT_EQ(wait(), 1) << "an answer starts the waits over";
+  answer = net::HttpResponse{403, ""};
+  EXPECT_EQ(wait(), 60) << "a refused file is asked for hourly";
+  answer.headers.emplace_back("Retry-After", "10800");
+  EXPECT_EQ(wait(), 180) << "or when Cboe says";
 }
 }  // namespace
 
@@ -800,6 +914,16 @@ TEST(CboeHolidays, TheScheduleIsFetchedDailyAndKeepsWhatItSaw) {
   http.respond = [](std::string_view) { return net::HttpResponse{503, ""}; };
   EXPECT_EQ(schedule.poll_once(http), clock + 3600 * md::kNanosPerSecond);
   EXPECT_EQ(schedule.error(), "cboe holiday schedule: HTTP 503");
+  // Refused, it says so, and waits as long as Cboe asks.
+  clock += 3600 * md::kNanosPerSecond;
+  http.respond = [](std::string_view) {
+    net::HttpResponse refused{403, ""};
+    refused.headers.emplace_back("Retry-After", "7200");
+    return refused;
+  };
+  EXPECT_EQ(schedule.poll_once(http), clock + 7200 * md::kNanosPerSecond);
+  EXPECT_EQ(schedule.error(), "cboe holiday schedule: Cboe is refusing this client's requests (HTTP 403)");
+  clock += 3600 * md::kNanosPerSecond;
   EXPECT_EQ(received.size(), 1u);
   // A special closure appears in the year's listing.
   clock += 3600 * md::kNanosPerSecond;
@@ -964,5 +1088,27 @@ TEST(CboeSoq, HoldsOnlyTheHistoryRowOfADateFetchedEachInterval) {
   EXPECT_DOUBLE_EQ(received[1][0].value, 2787.0601);
   EXPECT_EQ(received[1][3].date, (md::Date{2026, 10, 21}));
   EXPECT_DOUBLE_EQ(received[1][3].value, 7736.88);
+}
+
+TEST(CboeSoq, ARefusedHistoryWaitsWhileTheOthersAreRead) {
+  const auto start = md::new_york_to_utc({2026, 10, 21}, 11, 0);
+  md::Timestamp clock = start;
+  providers::CboeSettlementQuotations::Options options;
+  options.clock = [&] { return clock; };
+  providers::CboeSettlementQuotations soq({"SPX", "RUT"}, [](std::vector<providers::SettlementQuotation>) {}, options);
+  test::HttpStub http;
+  std::vector<std::int64_t> refused, read;  // minutes since the start
+  http.respond = [&](std::string_view url) {
+    const auto minute = (clock - start) / md::kNanosPerMinute;
+    if (url.ends_with("SET_History.csv")) { refused.push_back(minute); return net::HttpResponse{403, ""}; }
+    read.push_back(minute);
+    return net::HttpResponse{200, "DATE,RLS\n10/21/2026,2787.060100\n"};
+  };
+  for (; clock <= start + 120 * md::kNanosPerMinute; clock += 15 * md::kNanosPerMinute) {
+    soq.poll_once(http);
+    EXPECT_EQ(soq.error(), "cboe SET history: Cboe is refusing this client's requests (HTTP 403)") << "while it waits too";
+  }
+  EXPECT_EQ(refused, (std::vector<std::int64_t>{0, 15, 45, 75, 105}));
+  EXPECT_EQ(read, (std::vector<std::int64_t>{0, 15, 30, 45, 60, 75, 90, 105, 120}));
 }
 }  // namespace

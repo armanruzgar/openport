@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <system_error>
@@ -47,6 +48,21 @@ void restrict_file(const std::filesystem::path& file) noexcept;
 /// Copies `file` as it is to FILE.TAG-YYYYMMDDTHHMMSSZ beside it (UTC; "-2" and on when
 /// that exists), owner-only, and returns the copy. Throws std::filesystem::filesystem_error.
 std::filesystem::path keep_copy(const std::filesystem::path& file, std::string_view tag);
+
+/// Creates a hard link; tests replace it to stand for a filesystem without them.
+using LinkFile = std::function<void(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code&)>;
+
+/// Publishes a staged file as `to` without ever replacing a file there, so a competing
+/// writer cannot either: a hard link, or an exclusive rename on filesystems without hard
+/// links (exFAT, FAT and some network mounts). `from` may be gone afterwards. Returns the
+/// failure, file_exists when `to` is taken, with `from` still in place.
+[[nodiscard]] std::error_code publish_exclusive(const std::filesystem::path& from, const std::filesystem::path& to,
+                                                const LinkFile& link = {});
+
+/// Keeps `from` as it is under a second name, `to`, which must not exist: a hard link, or
+/// a synced owner-only copy on filesystems without hard links. Throws
+/// std::filesystem::filesystem_error, leaving nothing at `to` that it made.
+void link_or_copy(const std::filesystem::path& from, const std::filesystem::path& to, const LinkFile& link = {});
 
 /// A final line without its newline, as an append that a crash, a kill or a full disk
 /// interrupted leaves: keeps the file as it is with keep_copy(file, "torn"), then cuts

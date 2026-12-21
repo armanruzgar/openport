@@ -1,11 +1,16 @@
 #pragma once
 
+#include "openport/md/files.hpp"
 #include "openport/md/recording.hpp"
 
 namespace openport::md {
 
 /// One independently replayable file per receipt-clock trading date. Open files
-/// stay in private staging directories; only clean closes become visible.
+/// stay in private staging directories; only clean closes become visible, and a date
+/// for which the feed sent no market data, only its status, leaves no file.
+/// A new day's file opens with the contracts known and their latest values, except
+/// contracts that expired over a week before it, so files do not grow for ever.
+/// Contract ids are the feed's while a recording can hold them, else free lower ones.
 /// Retention runs at startup and close, and on a worker after each rollover.
 class RecordingDirectory final : public EventSink {
  public:
@@ -16,7 +21,7 @@ class RecordingDirectory final : public EventSink {
     /// Optional unlink replacement for testing retention failures.
     std::function<bool(const std::filesystem::path&, std::error_code&)> remove{};
     /// Optional hard-link replacement for testing filesystems without hard links.
-    std::function<void(const std::filesystem::path&, const std::filesystem::path&, std::error_code&)> link{};
+    LinkFile link{};
   };
   RecordingDirectory(std::filesystem::path directory, RecordingHeader header,
                      EventSink& downstream, Options options);

@@ -63,4 +63,35 @@ class RequestBudget {
   std::deque<md::Timestamp> sent_;
 };
 
+/// The wait after a server refuses a client's requests: `first`, then double on each
+/// refusal in a row, at most 30 minutes, so a host that blocks the client is not
+/// hammered. A longer Retry-After is honoured, up to a day. One source of one symbol
+/// each; operational clock, as RequestBudget.
+class RefusalBackoff {
+ public:
+  static constexpr std::chrono::seconds kLongest{30 * 60};
+
+  /// 403 (this client is not served) and 429 (it asks too often).
+  [[nodiscard]] static constexpr bool refusal(int status) noexcept { return status == 403 || status == 429; }
+
+  /// `status` is the HTTP status of the refusal, or 200 for an answer without the data.
+  void refused(md::Timestamp now, std::chrono::seconds first, int status,
+               std::chrono::seconds retry_after = std::chrono::seconds(0)) {
+    wait_ = std::min(kLongest, wait_.count() > 0 ? 2 * wait_ : std::max(first, std::chrono::seconds(1)));
+    status_ = status;
+    until_ = now + std::max(wait_, std::min(retry_after, std::chrono::seconds(24 * 3600))).count() * md::kNanosPerSecond;
+  }
+  void succeeded() noexcept { *this = {}; }
+
+  [[nodiscard]] bool waiting(md::Timestamp now) const noexcept { return now < until_; }
+  [[nodiscard]] md::Timestamp until() const noexcept { return until_; }
+  /// The HTTP status that refuses this client now, or 0.
+  [[nodiscard]] int refusing() const noexcept { return refusal(status_) ? status_ : 0; }
+
+ private:
+  std::chrono::seconds wait_{0};
+  md::Timestamp until_ = 0;
+  int status_ = 0;
+};
+
 }  // namespace openport::providers

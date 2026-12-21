@@ -71,6 +71,9 @@ class TastytradeMapper {
   void chain(std::string underlying, std::string streamer, std::vector<TastytradeContract> contracts, md::Date today);
   void event(const nlohmann::json& event);
   void reset_health() { live_.clear(); }
+  /// Adds `text` to each reporting underlying's status message until it changes. The state
+  /// stays what the quotes make it, so a note never vouches for a stream that went quiet.
+  void note(std::string text);
   /// Throws when the contracts the filters admit need more than kMaxSubscriptions.
   [[nodiscard]] std::set<DxlinkSubscription> subscriptions() const;
   /// True once after the subscribed instruments or underlyings change: only then can
@@ -96,7 +99,11 @@ class TastytradeMapper {
   struct Health {
     md::FeedState state = md::FeedState::Connecting;
     std::optional<md::Timestamp> timed;  ///< when the last timed option quote arrived
+    [[nodiscard]] md::FeedState at(md::Timestamp now) const noexcept {
+      return timed && now - *timed <= kUntimedGrace ? md::FeedState::Live : md::FeedState::Stale;
+    }
   };
+  void report(const std::string& underlying, const Health& health, md::Timestamp now);
   void select(const std::string& underlying);
   [[nodiscard]] std::pair<std::size_t, std::size_t> admitted_strikes(const Chain& held) const;
   /// Unsubscribes drifted contracts, farthest from spot first, while over the cap.
@@ -113,6 +120,7 @@ class TastytradeMapper {
   std::map<std::string, std::string> underlyings_;
   std::map<std::string, Instrument> instruments_;
   std::map<std::string, Health> live_;
+  std::string note_;
   bool changed_ = true;
 };
 

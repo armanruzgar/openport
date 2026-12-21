@@ -1670,6 +1670,7 @@ TEST(EngineRecording, DirectoryRecordingRollsFromTheEngineReceiptClock) {
   engine.start();
   receipt = md::new_york_to_utc({2026, 9, 22}, 17, 0);
   engine.roll_recording();
+  provider.sink->publish(md::UnderlyingQuote{"SPX", receipt, 5003, 5004, 5003.5});  // the new date's own data
   engine.stop();
   EXPECT_TRUE(engine.recording_error().empty());
   std::set<md::Date> dates;

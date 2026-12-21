@@ -87,7 +87,9 @@ TEST(Tradier, MissingValuesStayMissingAndBadClocksDoNotBecomeFresh) {
   EXPECT_FALSE(parsed.greeks);
   EXPECT_FALSE(parsed.contract.standard);
   option["bid_date"] = 1790263800;  // conflicting seconds-shaped docs are not guessed
-  EXPECT_THROW((void)providers::parse_tradier_chain(json.dump()), std::runtime_error);
+  std::size_t untimed = 0;
+  EXPECT_TRUE(providers::parse_tradier_chain(json.dump(), &untimed).empty());
+  EXPECT_EQ(untimed, 1u);
   EXPECT_TRUE(providers::parse_tradier_chain(R"({"options":null})").empty());
   EXPECT_TRUE(providers::parse_tradier_chain(R"({"options":{"option":null}})").empty());
   EXPECT_THROW((void)providers::parse_tradier_chain(R"({"options":{"option":{"symbol":"bad"}}})"), std::runtime_error);
@@ -160,6 +162,39 @@ TEST(Tradier, MissingGreekFieldsStayNan) {
   const auto greek = *providers::parse_tradier_chain(doc.dump())[0].greeks;
   EXPECT_EQ(greek.delta, .5);
   for (double value : {greek.iv, greek.vega, greek.theta, greek.rho}) EXPECT_TRUE(std::isnan(value));
+}
+
+// One priced option without a quote time failed the whole chain, on every poll.
+TEST(Tradier, AnUntimedPricedOptionIsLeftOutAndCounted) {
+  for (const bool all : {false, true}) {
+    providers::TradierProvider provider({.access_token = "test", .clock = [] { return kNow; }});
+    test::HttpStub http;
+    http.respond = [&](auto url) {
+      auto reply = fixture(url);
+      if (url.find("/chains?symbol=SPXW") != std::string_view::npos) {
+        auto doc = Json::parse(reply.body);
+        auto timed = doc["options"]["option"], untimed = timed;
+        untimed["symbol"] = "SPXW261005C07405000";
+        untimed["ask_date"] = nullptr;
+        doc["options"]["option"] = all ? Json::array({untimed}) : Json::array({timed, untimed});
+        reply.body = doc.dump();
+      }
+      return reply;
+    };
+    test::BrokerSink sink;
+    provider.poll_once(http, "SPX", {{"SPX"}, 1}, sink);
+    const auto status = sink.all<md::ProviderStatus>().at(0);
+    if (all) {
+      EXPECT_EQ(status.state, md::FeedState::Error) << "no price has a time: the units changed";
+      EXPECT_NE(status.message.find("quote timestamp missing or units unconfirmed"), std::string::npos);
+      EXPECT_TRUE(sink.all<md::SnapshotComplete>().empty());
+      continue;
+    }
+    ASSERT_EQ(sink.all<md::OptionQuote>().size(), 1u) << status.message;
+    EXPECT_EQ(sink.all<md::ContractDefinition>().size(), 1u);
+    EXPECT_EQ(sink.all<md::SnapshotComplete>().size(), 1u);
+    EXPECT_TRUE(status.message.ends_with("; left out 1 priced options without a quote time")) << status.message;
+  }
 }
 
 TEST(TradierBudget, BudgetsWholeCyclesAndRollingRequests) {

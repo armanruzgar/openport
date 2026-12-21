@@ -58,7 +58,7 @@ std::map<std::string, std::set<md::Date>> parse_tradier_lookup(std::string_view 
   return result;
 }
 
-std::vector<TradierOption> parse_tradier_chain(std::string_view json) {
+std::vector<TradierOption> parse_tradier_chain(std::string_view json, std::size_t* untimed) {
   const auto doc = response(json, "options");
   std::vector<TradierOption> result;
   for (const auto& item : list(field(field(doc, "options"), "option"))) {
@@ -77,8 +77,11 @@ std::vector<TradierOption> parse_tradier_chain(std::string_view json) {
     option.ask = std::max(0.0, number(field(item, "ask"), 0));
     option.bid_size = std::max(0.0, number(field(item, "bidsize"), 0));
     option.ask_size = std::max(0.0, number(field(item, "asksize"), 0));
-    if ((option.bid > 0 && bid_ts == 0) || (option.ask > 0 && ask_ts == 0))
-      throw std::runtime_error("Tradier: quote timestamp missing or units unconfirmed");
+    // A price without a time is unusable, and no reason to refuse the rest.
+    if ((option.bid > 0 && bid_ts == 0) || (option.ask > 0 && ask_ts == 0)) {
+      if (untimed) ++*untimed;
+      continue;
+    }
     option.open_interest = number(field(item, "open_interest"), -1);
     option.volume = number(field(item, "volume"), -1);
     option.volume_ts = milliseconds(field(item, "trade_date"));
@@ -246,16 +249,20 @@ std::string TradierProvider::poll(net::HttpClient& http, const std::string& unde
   interval_seconds_ = static_cast<int>(options_.poll_seconds.count() > 0 ? options_.poll_seconds.count() : required.count());
   std::map<std::string, TradierOption> contracts;
   md::Timestamp market_time = spot.ts;
+  std::size_t untimed = 0;
+  bool priced = false;
   for (const auto& [root, expiry] : requests) {
     auto chain = parse_tradier_chain(get(http, "/markets/options/chains?symbol=" + symbol_path(root) +
-                                        "&expiration=" + md::format_date(expiry) + "&greeks=true"));
+                                        "&expiration=" + md::format_date(expiry) + "&greeks=true"), &untimed);
     for (auto& option : chain) {
       if (option.contract.underlying != underlying || option.contract.expiry != expiry)
         throw std::runtime_error("chain does not match requested underlying and expiry");
       market_time = std::max(market_time, option.ts);
+      priced = priced || option.bid > 0 || option.ask > 0;
       contracts.insert_or_assign(option.contract.osi_symbol(), std::move(option));
     }
   }
+  if (untimed > 0 && !priced) throw std::runtime_error("quote timestamp missing or units unconfirmed");
   if (market_time <= 0) throw std::runtime_error("snapshot has no known market timestamp");
   check_cancelled();
   if (spot.ts > 0) sink.publish(spot);
@@ -282,8 +289,10 @@ std::string TradierProvider::poll(net::HttpClient& http, const std::string& unde
   budget_.succeeded();
   state_ = options_.sandbox ? md::FeedState::Delayed :
            md::is_index_underlying(underlying) ? md::FeedState::Stale : md::FeedState::Live;
-  return options_.sandbox ? "Tradier sandbox: 15-minute delayed" :
+  std::string message = options_.sandbox ? "Tradier sandbox: 15-minute delayed" :
          md::is_index_underlying(underlying) ? "Tradier: real-time options; index timing unconfirmed, values may be derived" :
          "Tradier: real-time options and underlying";
+  if (untimed > 0) message += "; left out " + std::to_string(untimed) + " priced options without a quote time";
+  return message;
 }
 }  // namespace openport::providers

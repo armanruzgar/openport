@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <random>
 #include <thread>
@@ -1081,5 +1082,101 @@ TEST(RecordingDirectory, ADateWithNothingOfItsOwnPublishesNoFile) {
   EXPECT_EQ(recording.stats().events, 2U);
   for (const auto& entry : std::filesystem::directory_iterator(file.directory))
     EXPECT_FALSE(entry.path().filename().string().starts_with(".record-")) << entry.path();
+}
+
+// A date without market data leaves no file, whatever the feed says about itself: an
+// outage used to leave a file a day, each with the last good day's quotes and its errors.
+TEST(RecordingDirectory, AnOutageDateLeavesNoFile) {
+  test::RecordingFile file;
+  std::atomic<md::Timestamp> time{md::new_york_to_utc({2026, 11, 9}, 15, 0)};
+  md::RecordingDirectory::Options options;
+  options.recording.clock = [&] { return time.load(); };
+  test::DiscardEvents discard;
+  auto header = test::recording_header();
+  header.market_controls = true;  // heartbeats
+  md::RecordingDirectory recording(file.directory, header, discard, options);
+  const auto contract = *md::parse_osi("SPXW261120C05000000");
+  const md::UnderlyingQuote spot{"SPX", time, 5000, 5001, 5000.5};
+  const md::SnapshotComplete last{"SPX", time};
+  recording.publish(md::ContractDefinition{0, contract});
+  recording.publish(spot);
+  recording.publish(md::OptionQuote{0, time, 1, 1.1, 1, 1});
+  recording.publish(last);
+  // The feed answers with its last chain that evening, then not at all, for two dates.
+  time = md::new_york_to_utc({2026, 11, 9}, 17, 5);
+  recording.publish(spot);
+  recording.publish(last);
+  for (const int day : {10, 11}) {
+    time = md::new_york_to_utc({2026, 11, day}, 11, 0);
+    recording.publish(md::ProviderStatus{time, md::FeedState::Error, "cboe SPX: HTTP 403", "SPX"});
+    recording.publish(md::ContractDefinition{1, *md::parse_osi("SPXW261120P05000000")});
+    recording.publish(md::SnapshotHeartbeat{"SPX", time});
+  }
+  // It works again on the 12th.
+  time = md::new_york_to_utc({2026, 11, 12}, 11, 0);
+  recording.publish(md::OptionQuote{0, time, 2, 2.1, 1, 1});
+  recording.publish(md::SnapshotComplete{"SPX", time});
+  recording.close();
+  EXPECT_TRUE(recording.error().empty()) << recording.error();
+  const auto files = published(file.directory);
+  ASSERT_EQ(files.size(), 2U);
+  EXPECT_NE(files[0].filename().string().find("2026-11-09"), std::string::npos);
+  EXPECT_NE(files[1].filename().string().find("2026-11-12"), std::string::npos);
+  EXPECT_TRUE(has_spot(recorded_events(files[1]), 5000.5)) << "the last values are still carried across the gap";
+}
+
+// A recorder that runs for months meets ever new contracts, and the feed's ids grow with
+// them. Expired ones leave its files, and an id a recording cannot hold gets a free one.
+TEST(RecordingDirectory, ExpiredContractsLeaveNewFilesAndLargeIdsStayReadable) {
+  test::RecordingFile file;
+  std::atomic<md::Timestamp> time{md::new_york_to_utc({2026, 11, 9}, 15, 0)};
+  md::RecordingDirectory::Options options;
+  options.recording.clock = [&] { return time.load(); };
+  test::EventCollector sink;
+  md::RecordingDirectory recording(file.directory, test::recording_header(), sink, options);
+  constexpr auto kLimit = md::kRecordingContractIdLimit;
+  const auto expiring = *md::parse_osi("SPXW261109C05000000"), low = *md::parse_osi("SPXW261218C05000000"),
+             high = *md::parse_osi("SPXW261218C05100000"), later = *md::parse_osi("SPXW261218C05200000");
+  recording.publish(md::ContractDefinition{0, expiring});
+  recording.publish(md::ContractDefinition{1, low});
+  recording.publish(md::ContractDefinition{kLimit + 7, high});
+  recording.publish(md::OptionQuote{0, time, 1, 1.1, 1, 1});
+  recording.publish(md::OptionQuote{1, time, 2, 2.1, 1, 1});
+  recording.publish(md::OptionQuote{kLimit + 7, time, 3, 3.1, 1, 1});
+  const auto day = [&](md::Date date) {
+    time = md::new_york_to_utc(date, 11, 0);
+    recording.publish(md::OptionQuote{1, time, 2, 2.2, 1, 1});
+    recording.publish(md::OptionQuote{kLimit + 7, time, 3, 3.2, 1, 1});
+  };
+  day({2026, 11, 16});  // a week after the expiry it can still await settlement
+  day({2026, 11, 17});
+  recording.publish(md::OpenInterest{0, time, 5});  // late, of a contract the file no longer has
+  recording.publish(md::ContractDefinition{2, later});  // the id the large one was given
+  recording.publish(md::OptionQuote{2, time, 4, 4.1, 1, 1});
+  recording.close();
+  ASSERT_TRUE(recording.error().empty()) << recording.error();
+  const auto files = published(file.directory);
+  ASSERT_EQ(files.size(), 3U);
+  for (std::size_t i = 0; i < files.size(); ++i) {
+    SCOPED_TRACE(i);
+    std::map<md::InstrumentId, std::string> symbols;
+    std::map<std::string, double> asks;
+    for (const auto& event : recorded_events(files[i])) {
+      if (const auto* definition = std::get_if<md::ContractDefinition>(&event)) {
+        EXPECT_LT(definition->id, kLimit);
+        EXPECT_TRUE(symbols.emplace(definition->id, definition->contract.osi_symbol()).second) << "one contract per id";
+      }
+      if (const auto* quote = std::get_if<md::OptionQuote>(&event)) asks[symbols.at(quote->id)] = quote->ask;
+    }
+    EXPECT_EQ(asks.contains(expiring.osi_symbol()), i < 2);
+    EXPECT_EQ(asks.at(low.osi_symbol()), i == 0 ? 2.1 : 2.2);
+    EXPECT_EQ(asks.at(high.osi_symbol()), i == 0 ? 3.1 : 3.2);
+    EXPECT_EQ(asks.contains(later.osi_symbol()), i == 2);
+  }
+  // Downstream always sees the feed's own ids.
+  std::size_t large = 0;
+  for (const auto& event : sink.snapshot())
+    if (const auto* quote = std::get_if<md::OptionQuote>(&event)) large += quote->id == kLimit + 7;
+  EXPECT_EQ(large, 3U);
 }
 }  // namespace

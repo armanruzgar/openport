@@ -240,6 +240,10 @@ void MassiveProvider::publish_chain(const std::string& underlying,
   if (underlying_price > 0.0) window_spot = underlying_price;
   const bool waiting = subscription.strike_window > 0 && window_spot <= 0.0;
 
+  // The snapshot's market time is its newest observation, as with the other brokers: the
+  // underlying's own time is missing on plans without its entitlement, and a snapshot of
+  // time 0 vouches for no quote it did not send again.
+  md::Timestamp market_time = underlying_ts;
   std::vector<std::pair<const MassiveContract*, md::OptionContract>> parsed;
   parsed.reserve(contracts.size());
   std::set<md::Date> expiries;
@@ -254,6 +258,7 @@ void MassiveProvider::publish_chain(const std::string& underlying,
     if (c.has_quote) {
       any_quote = true;
       all_realtime = all_realtime && c.realtime;
+      market_time = std::max(market_time, c.quote_ts);
     }
     parsed.emplace_back(&c, std::move(*contract));
   }
@@ -270,14 +275,14 @@ void MassiveProvider::publish_chain(const std::string& underlying,
     seen.insert(id);
     if (c->has_quote) publisher_.quote(id, c->quote_ts, c->bid, c->ask, c->bid_size, c->ask_size, sink);
     else
-      publisher_.quote(id, underlying_ts, 0.0, 0.0, 0.0, 0.0, sink);
+      publisher_.quote(id, market_time, 0.0, 0.0, 0.0, 0.0, sink);
     if (c->volume) publisher_.volume(id, c->volume_ts, *c->volume, sink);
     if (c->has_open_interest) publisher_.open_interest(id, c->quote_ts, c->open_interest, sink);
     publisher_.greeks(md::VendorGreeks{id, c->quote_ts, c->iv, c->delta, c->gamma, c->vega, c->theta,
                                        kUnpublished},
                       sink);
   }
-  publisher_.finish(underlying, seen, underlying_ts, sink);
+  publisher_.finish(underlying, seen, market_time, sink);
 }
 
 std::string massive_dividends_url(std::string_view base_url, std::string_view ticker, md::Date from) {

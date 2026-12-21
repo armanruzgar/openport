@@ -25,10 +25,12 @@ struct SchwabChain {
   md::UnderlyingQuote underlying;  ///< ts 0 when the chain carries no timed underlying quote
   double underlying_price = 0;     ///< untimed; only used to place the strike window
   std::optional<bool> delayed;     ///< isDelayed, when the response states it
+  std::size_t untimed = 0;         ///< priced options left out for want of a quote time
 };
 
 /// Schwab names indexes with a dollar sign: SPX -> "$SPX".
 [[nodiscard]] std::string schwab_symbol(std::string_view underlying);
+/// Throws when no priced option has a quote time: the units have changed.
 [[nodiscard]] SchwabChain parse_schwab_chain(std::string_view json, std::string_view underlying);
 [[nodiscard]] std::set<md::Date> parse_schwab_expirations(std::string_view json);
 
@@ -42,6 +44,8 @@ class SchwabApi {
   /// Returns the response; HTTP errors other than one retried 401 are returned.
   net::HttpResponse get(net::HttpClient& http, const std::string& path, md::Timestamp now,
                         const std::atomic<bool>* cancel = nullptr);
+  /// A refused login (400 or 401) is not posted again for five minutes, then ten, twenty
+  /// and thirty: until then every call repeats the error.
   void refresh(net::HttpClient& http, md::Timestamp now, const std::atomic<bool>* cancel = nullptr);
   [[nodiscard]] md::Timestamp refresh_at() const noexcept { return refresh_at_; }
 
@@ -49,6 +53,8 @@ class SchwabApi {
   Credentials credentials_;
   std::string access_token_;
   md::Timestamp refresh_at_ = 0;
+  RefusalBackoff login_;
+  std::string login_error_;
 };
 
 class SchwabProvider final : public PollingProvider {

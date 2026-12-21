@@ -432,6 +432,77 @@ TEST(Tastytrade, ChainRefreshesKeepTheStreamAndSendDxlinkOnlyTheChange) {
   EXPECT_EQ(active, expected);
 }
 
+// One 503 on a background call closed a healthy stream and subscribed everything again.
+TEST(Tastytrade, AFailedBackgroundFetchKeepsTheStreamAndIsRetried) {
+  for (const std::string_view down : {"/nested", "/oauth/token"}) {
+    SCOPED_TRACE(down);
+    std::atomic<int> chains{0}, tokens{0}, failures{0};
+    auto server = std::make_shared<DxlinkServer>();
+    test::EventCollector sink;
+    providers::TastytradeProvider::Options options;
+    options.credentials = {"secret", "refresh", ""};
+    options.http = [&] {
+      auto http = std::make_unique<test::HttpStub>();
+      http->respond = [&](std::string_view url) -> net::HttpResponse {
+        const bool chain = url.ends_with("/nested"), token = url.ends_with("/oauth/token");
+        // Up for the connection, then down three times.
+        if (url.ends_with(down) && (chain ? chains.load() : tokens.load()) > 0 && failures < 3) {
+          ++failures;
+          return {503, "{}"};
+        }
+        // The access token lasts a second (900 ms before it is renewed).
+        if (token) return ++tokens, net::HttpResponse{200, R"({"access_token":"token","expires_in":1})"};
+        if (url.ends_with("/api-quote-tokens")) return {200, R"({"data":{"token":"quote","dxlink-url":"wss://example.test/feed"}})"};
+        if (url.find("/instruments/equities/") != std::string_view::npos) return {200, R"({"data":{"streamer-symbol":"SPX"}})"};
+        return ++chains, net::HttpResponse{200, chain_with_call_at(7400)};
+      };
+      return http;
+    };
+    options.websocket = [server] { return std::make_unique<FakeDxlink>(server); };
+    options.retry_wait = [](unsigned) { return std::chrono::milliseconds(1); };
+    options.chain_refresh = std::chrono::milliseconds(20);
+    providers::TastytradeProvider provider(options);
+    provider.start({{"SPX"}}, sink);
+    ASSERT_TRUE(test::recording_eventually([&] {
+      return failures.load() == 3 && (down == "/nested" ? chains.load() : tokens.load()) > 1;
+    }));
+    provider.stop();
+    for (const auto& event : sink.snapshot()) {
+      if (const auto* status = std::get_if<md::ProviderStatus>(&event)) {
+        EXPECT_NE(status->state, md::FeedState::Error) << status->message;
+      }
+    }
+    const std::lock_guard lock(server->mutex);
+    EXPECT_EQ(server->connections, 1);
+    std::size_t subscribed = 0;
+    for (const auto& message : server->subscriptions) subscribed += message.value("add", Json::array()).size();
+    EXPECT_EQ(subscribed, 6U) << "two of the index and four of the option, once each";
+  }
+}
+
+TEST(Tastytrade, ANoteIsAddedToTheStatusWithoutVouchingForAQuietStream) {
+  test::EventCollector sink;
+  md::Timestamp now = md::new_york_to_utc({2026, 9, 22}, 10, 0);
+  providers::TastytradeMapper mapper({{"SPX"}}, sink, true, [&now] { return now; });
+  mapper.chain("SPX", "SPX", providers::parse_tastytrade_chain(chain_with_call_at(7400), "SPX"), {2026, 9, 22});
+  mapper.note("; retried");  // nothing has reported yet
+  const auto ms = now / 1'000'000;
+  mapper.event({{"eventType", "Quote"}, {"eventSymbol", ".SPXW991016C7400"}, {"bidPrice", 1}, {"askPrice", 1.1},
+                {"bidTime", ms}, {"askTime", ms}, {"bidSize", 1}, {"askSize", 1}});
+  mapper.note("; again");
+  now += 2 * md::kNanosPerMinute;
+  mapper.note({});
+  std::vector<md::ProviderStatus> statuses;
+  for (const auto& event : sink.snapshot())
+    if (const auto* status = std::get_if<md::ProviderStatus>(&event)) statuses.push_back(*status);
+  ASSERT_EQ(statuses.size(), 3U);
+  EXPECT_EQ(statuses[0].state, md::FeedState::Live);
+  EXPECT_TRUE(statuses[0].message.ends_with("; retried")) << statuses[0].message;
+  EXPECT_EQ(statuses[1].state, md::FeedState::Live);
+  EXPECT_TRUE(statuses[1].message.ends_with("; again")) << statuses[1].message;
+  EXPECT_EQ(statuses[2].state, md::FeedState::Stale) << "no quote for two minutes";
+}
+
 TEST(Tastytrade, ATransportErrorKeepsTheQuoteTokenAndARefusedOneIsFetchedAgain) {
   std::atomic<int> quote_tokens{0};
   auto server = std::make_shared<DxlinkServer>();

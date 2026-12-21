@@ -22,7 +22,8 @@ struct TradierOption {
 
 [[nodiscard]] std::set<md::Date> parse_tradier_expirations(std::string_view json);
 [[nodiscard]] std::map<std::string, std::set<md::Date>> parse_tradier_lookup(std::string_view json);
-[[nodiscard]] std::vector<TradierOption> parse_tradier_chain(std::string_view json);
+/// Leaves out priced options without a quote time, and adds their number to `untimed`.
+[[nodiscard]] std::vector<TradierOption> parse_tradier_chain(std::string_view json, std::size_t* untimed = nullptr);
 [[nodiscard]] md::UnderlyingQuote parse_tradier_quote(std::string_view json, const std::string& symbol);
 
 /// Per-token rolling request budget. Operational clock, independent of market time.

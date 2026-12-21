@@ -179,6 +179,10 @@ when they connect, and a feed with `--fallback-provider` keeps both feeds' lists
 step, so their underlyings change only with a restart; the demo feed and replays
 play fixed sets.
 
+While openportd runs, stderr names each feed error once, when it starts or its reason
+changes, as in `no data for SPX, SPY: cboe: ...`, and once more when data arrives
+again. `/api/status` and the terminal's Status page keep the current state.
+
 Ports must be integers from 1 through 65,535. Poll intervals and probe timeout
 seconds must be positive integers. Expiry counts must be nonnegative integers;
 strike windows must be finite numbers in [0, 1]. Numeric suffixes, unknown flags,
@@ -221,7 +225,10 @@ lines. Alpaca rejects index underlyings such as SPX; it lists no index options.
 
 A dropped Databento stream reconnects and resubscribes for as long as the provider
 runs, reporting each failure as `error` and waiting 1, 2, 4, 8 and 16 seconds and then
-30 seconds between attempts; records arriving again shorten the wait. tastytrade's
+30 seconds between attempts; records arriving again shorten the wait. Each new
+connection replays the day's definitions and open interest again, since Databento's
+instrument ids are unique only within a UTC day: records wait for their definition, and
+contracts keep their OpenPort ids. It does not replay trades. tastytrade's
 DXLink stream also retries without a limit (see below).
 
 ## Provider certification
@@ -333,7 +340,9 @@ refresh before their explicit expiry or after 23 hours when expiry is absent.
 Quote tokens are cached across reconnects and re-fetched if rejected.
 Chains are fetched again every hour on the open stream, one underlying at a time,
 and DXLink is sent only the subscriptions that changed; the stream reconnects only
-to renew its quote token or after a failure, when all subscriptions are restored.
+to renew its quote token or after a failure of its own, when all subscriptions are
+restored. A chain or access-token refresh that fails leaves the stream open: it is
+retried after 2, 4, 8 and up to 60 seconds, and the status message says so meanwhile.
 Missing or expired instruments are unsubscribed after a complete chain refresh, and
 their old quotes are cleared with an unknown timestamp.
 A failed connection is retried for as long as the feed runs, each failure reported
@@ -395,14 +404,19 @@ the documented refresh grant: a form body with HTTP Basic client credentials, th
 only POST. Access tokens refresh before `expires_in` (30 minutes if absent) and
 once after a 401. A rotated refresh token is kept in memory only. Schwab refresh
 tokens expire seven days after the browser authorisation; OpenPort does not run
-that authorisation flow, so create a new token with Schwab's tools and restart.
+that authorisation flow, so create a new token with Schwab's tools, set
+`SCHWAB_REFRESH_TOKEN` and restart. When Schwab refuses the login (HTTP 400 or 401)
+the status says this, and the login is tried again only after 5, 10, 20 and then
+every 30 minutes.
 
 Each response's `isDelayed` decides health: `false` reports `Live`, `true`
 `Delayed`, and a response without it `Stale` with timing unconfirmed. Option
 symbols are padded OSI; the call/put side, strike and expiry key must agree with
 the symbol. `quoteTimeInLong` and the underlying's `tradeTime`/`quoteTime` are
-millisecond clocks; a priced side without one is rejected rather than stamped
-with the receipt time. Sizes are contracts. Open interest and `totalVolume` are
+millisecond clocks; a priced option without one is left out rather than stamped
+with the receipt time, and the status counts those left out. A chain in which no
+price has one is refused. Tradier's chains are read the same way. Sizes are contracts.
+Open interest and `totalVolume` are
 mapped. Delta and gamma are mapped as price derivatives, Schwab's `-999` means
 unavailable, and IV (a percentage in the examples), vega, theta and rho stay NaN
 because their scaling is not documented. Option prices are read from the published
@@ -525,7 +539,8 @@ switch and then keeps running. No underlying moves onto a backup that could not 
 or reports `error` or `stopped`; it stays on the main feed, whose status message adds
 `fallback massive unavailable: ...`. An underlying returns to the main feed once that
 feed has been fresh, without an error, for `--fallback-seconds`, so a flapping feed
-stays on the backup.
+stays on the backup. If the backup itself reports `error` or `stopped`, the underlying
+returns at the main feed's first fresh update.
 
 The two feeds' contracts share one id space, mapped by OSI symbol as the demo feed
 maps its days; only the feed in charge of an underlying reaches the engine. A switch
@@ -631,7 +646,10 @@ matching files are checked through clean EOF and skipped without credentials or
 network access. A different provider, date, symbol selection or filter in the
 expected destination, or a damaged file, stops with an error; move it aside or
 choose another output directory. A failed day removes its temporary file and keeps
-all earlier completed days. Dates before 2022 are refused because the built-in holiday calendar is
+all earlier completed days. A day publishes without replacing an existing file, on
+filesystems without hard links too (exFAT, FAT and some network mounts); a finished
+import that cannot be published is kept, and the error names its path. Dates before 2022
+are refused because the built-in holiday calendar is
 incomplete there. Product sessions use `md::trading_session`, including GTH assigned
 to the requested trading date over a holiday, regular hours, early closes and curb.
 Coverage depends on the provider and subscription. A root without overnight data
@@ -726,6 +744,8 @@ Each new file opens with the known contract definitions and each contract's and
 underlying's latest quote, open interest, volume, Greeks and close, at their own
 market times, so a day replays alone even from a snapshot feed, which sends a value
 only when it changes. These go to the file only, never to live delivery again.
+Contracts that expired more than a week before the date are left out. A file holds up
+to 500,000 contracts under ids of its own, so a server can record for any length of time.
 Names include the provider, trading date, start nanoseconds and a unique suffix, so
 restarting within a date creates another file without overwriting the earlier one.
 A backward wall-clock adjustment does not reopen an earlier date.
@@ -737,8 +757,10 @@ header lists, and a run recorded from it verifies against the same events.
 
 Directory recordings stay in private `.record-*` staging directories until clean
 close, then publish atomically. The Replay page sees them after rollover or shutdown.
-A trading date on which nothing arrived publishes no file. The demo's simulated
-market is recorded like any other feed.
+A trading date without market data publishes no file: not when nothing arrived, nor
+when the feed only reported errors, sent heartbeats or repeated an earlier date's
+snapshot, as during an outage. The demo's simulated market is recorded like any other
+feed.
 A day publishes as a hard link, or, on a filesystem without hard links (exFAT, FAT
 and some network mounts), by an exclusive rename; neither ever replaces an existing
 file. A complete day that still cannot be published stays in its staging directory,
@@ -748,7 +770,9 @@ recording error. A killed process can leave a hidden staging directory; remove i
 only after that writer has stopped. OpenPort never deletes one: at startup it warns
 about each `.record-*` folder already present and counts its size toward
 `--record-max-gb` while it remains. Explicit `--record FILE` retains its existing
-single-file behavior and can be recovered after an unclean stop.
+single-file behavior and can be recovered after an unclean stop: `--provider replay`
+plays what precedes the cut (a feed that polls, to its last complete snapshot), then
+reports `recording truncated: missing clean end`.
 
 Retention is opt-in: `--record-keep-days 30 --record-max-gb 20` keeps at most 30
 calendar days by trading date and aims for 20 decimal GB. Zero disables each limit.
@@ -1526,8 +1550,9 @@ The chart on Trade reads `GET /api/underlyings/{symbol}/candles` from two source
   minutes otherwise) and the daily history (hourly) for each symbol. An official
   minute replaces a sampled one and later samples never change it. Cboe labels a
   minute bar by the minute it closes; OpenPort keys bars by the minute they open.
-  Symbols Cboe does not chart (HTTP 403 or 404) are retried hourly. `--no-history`
-  turns the fetch off.
+  Symbols Cboe does not chart (HTTP 403 or 404) are retried hourly; after HTTP 429 the
+  wait doubles from a minute to 30, for that file alone. `--no-history` turns the fetch
+  off.
 
 Coarser intervals group minutes: 5, 15 and 30 minutes from the top of the hour,
 and hours from half past, so the first hourly bar starts at the 09:30 ET open.
@@ -1598,7 +1623,8 @@ schedule. Before 2022 only weekdays are known.
 Special closures are announced one at a time, so `openportd` also reads Cboe's
 published holiday schedule ([CSV](https://www.cboe.com/us/options/holidays/csv/),
 `providers::CboeHolidaySchedule`) when it starts and daily after, hourly while that
-fails. Each date Cboe lists overrides the rules for that date through
+fails (later when Cboe's `Retry-After` asks for it). Each date Cboe lists overrides the
+rules for that date through
 `md::set_scheduled_days`: a closure, an early close, and whether the overnight session
 runs into a holiday. A national day of mourning therefore takes effect once Cboe posts
 it, without a new build, and dates seen earlier stay when the schedule rolls to the next
@@ -1611,8 +1637,10 @@ underlyings (`providers::CboeSettlementQuotations`): SPX's `SET`, RUT's `RLS`, D
 `DJS` and VIX's `VRO`, from the daily history CSV at startup and every 15 minutes.
 Live accounts settle their AM options on the row for their expiry date and wait until
 it appears; the index's delayed quote is not used. A failed
-fetch is retried within 15 minutes, and the manual `POST /api/settlements` import stays
-available. Demo and replay providers refuse the
+fetch is retried within 15 minutes, or after 15 to 30 while Cboe refuses the client
+(HTTP 403 or 429), and reported once on stderr with the manual import, which stays
+available: Settle in the terminal, or `POST /api/settlements`. Demo and replay providers
+refuse the
 flag. See [Durable startup and settlement sources](paper-trading.md#durable-startup-and-settlement-sources).
 
 Around holidays GTH follows Cboe's schedule. It does not run into a weekend, New
@@ -1647,7 +1675,13 @@ its own status, such as `quote page HTTP 503`, until a page is read again 45 sec
 later; it neither ends a hold nor stops the page being tried. A chain older than the
 one already published, such as the stale file after the page, is never published:
 until a fresher one comes the status is `error`. The status message names the source,
-`(file)` or `(page)`. The page stamps only a UTC time of day, dated by the clock. Because pages can trail the
+`(file)` or `(page)`. Cboe can also refuse a client (HTTP 403) or limit it (429). The
+adapter does not try to look like another client; it leaves the source that refused
+alone for one poll interval, then twice as long each time, up to 30 minutes, or as long
+as `Retry-After` asks, for each symbol and source apart. A quote page without a chain
+is treated the same way. The status says `Cboe is refusing this client's requests (HTTP
+403)` and that another `--provider` or the demo is the way on. The page stamps only a
+UTC time of day, dated by the clock. Because pages can trail the
 stated delay by a minute or two, the paper feed check lets a delayed feed fall up
 to three minutes behind its delay (or `max_quote_age`, if larger) before calling
 it stalled.

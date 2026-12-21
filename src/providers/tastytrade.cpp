@@ -311,14 +311,10 @@ void TastytradeMapper::event(const Json& event) {
       const auto [entry, fresh] = live_.try_emplace(name);
       auto& health = entry->second;
       if (ts > 0) health.timed = now;
-      const bool timed = health.timed && now - *health.timed <= kUntimedGrace;
-      const auto state = timed ? md::FeedState::Live : md::FeedState::Stale;
+      const auto state = health.at(now);
       if (fresh || health.state != state) {
         health.state = state;
-        sink_.publish(md::ProviderStatus{now, state,
-                      timed ? "tastytrade: real-time DXLink quotes (operator-selected millisecond units)"
-                      : health.timed ? "tastytrade: no timed quote for a minute; DXLink timestamp units unconfirmed"
-                                     : "tastytrade: quotes received; DXLink timestamp units unconfirmed", name});
+        report(name, health, now);
       }
     }
   } else if (type == "Greeks") {
@@ -344,6 +340,23 @@ void TastytradeMapper::event(const Json& event) {
     if (ts > 0 && volume >= 0 && volume == std::floor(volume) &&
         (!std::isfinite(day) || day == static_cast<double>(md::days_since_epoch(md::trading_date(ts)))))
       definitions_.volume(id, ts, volume, sink_);
+  }
+}
+
+void TastytradeMapper::report(const std::string& underlying, const Health& health, md::Timestamp now) {
+  sink_.publish(md::ProviderStatus{now, health.state,
+                std::string(health.state == md::FeedState::Live ? "tastytrade: real-time DXLink quotes (operator-selected millisecond units)"
+                            : health.timed ? "tastytrade: no timed quote for a minute; DXLink timestamp units unconfirmed"
+                                           : "tastytrade: quotes received; DXLink timestamp units unconfirmed") + note_, underlying});
+}
+
+void TastytradeMapper::note(std::string text) {
+  if (text == note_) return;
+  note_ = std::move(text);
+  const auto now = clock_();
+  for (auto& [underlying, health] : live_) {
+    health.state = health.at(now);
+    report(underlying, health, now);
   }
 }
 
@@ -397,6 +410,13 @@ void TastytradeProvider::run(md::Subscription subscription, md::EventSink* sink)
     const auto& underlyings = subscription.underlyings;
     std::optional<TastytradeQuoteToken> token;
     unsigned attempts = 0;
+    const auto retry_wait = [this](unsigned attempt) {
+      return options_.retry_wait ? options_.retry_wait(attempt) : std::chrono::milliseconds(DxlinkProtocol::backoff(attempt));
+    };
+    // Never expose arbitrary server text, TLS URLs or parser diagnostics with tokens.
+    const auto safe = [](const std::string& message) {
+      return message.starts_with("tastytrade:") || message.starts_with("DXLink:") ? message : "tastytrade: transport or response failure";
+    };
     while (!stopping_) {
       try {
         status(md::FeedState::Connecting, "tastytrade: connecting; waiting for option quotes");
@@ -419,11 +439,27 @@ void TastytradeProvider::run(md::Subscription subscription, md::EventSink* sink)
         // quotes and re-added every subscription, at most 10,000 a minute, every hour.
         md::Timestamp chains_due = connected + refresh_every;
         std::size_t refreshing = underlyings.size();  // none under way
+        // The open stream needs neither a chain nor an access token at that moment: when
+        // fetching one fails, it is tried again after a wait and quotes go on.
+        unsigned failed_fetches = 0;
+        md::Timestamp fetch_due = 0;
         while (!stopping_ && md::now() < token->refresh_at) {
           if (refreshing == underlyings.size() && md::now() >= chains_due) refreshing = 0;
-          if (refreshing < underlyings.size()) {
-            load_chain(underlyings[refreshing]);
-            if (++refreshing == underlyings.size()) chains_due = md::now() + refresh_every;
+          if (md::now() >= fetch_due) {
+            try {
+              api.refresh(http, md::now(), &stopping_);
+              if (refreshing < underlyings.size()) {
+                load_chain(underlyings[refreshing]);
+                if (++refreshing == underlyings.size()) chains_due = md::now() + refresh_every;
+              }
+              failed_fetches = 0;
+              mapper.note({});
+            } catch (const std::exception& error) {
+              if (stopping_) break;
+              failed_fetches = std::min(failed_fetches + 1, 64u);
+              fetch_due = md::now() + std::chrono::duration_cast<std::chrono::nanoseconds>(retry_wait(failed_fetches)).count();
+              mapper.note("; refreshing the chains or access token failed and is retried (" + safe(error.what()) + ")");
+            }
           }
           if (const auto message = transport->receive(std::chrono::milliseconds(100))) {
             for (const auto& event : protocol.on_message(*message, md::now())) mapper.event(event);
@@ -437,7 +473,6 @@ void TastytradeProvider::run(md::Subscription subscription, md::EventSink* sink)
             }
           }
           protocol.tick(md::now());
-          api.refresh(http, md::now(), &stopping_);
           if (protocol.ready() && md::now() - connected > md::kNanosPerMinute) attempts = 0;
         }
         transport->close();
@@ -445,18 +480,14 @@ void TastytradeProvider::run(md::Subscription subscription, md::EventSink* sink)
       } catch (const std::exception& error) {
         transport->close();
         if (stopping_) break;
-        // Never expose arbitrary server text, TLS URLs or parser diagnostics with tokens.
         const std::string message = error.what();
         if (message == "DXLink: quote token rejected; refresh required") token.reset();
-        const bool safe = message.starts_with("tastytrade:") || message.starts_with("DXLink:");
-        status(md::FeedState::Error, safe ? message : "tastytrade: transport or response failure");
+        status(md::FeedState::Error, safe(message));
         // Retried for as long as the feed runs, as the polling adapters are: an outage
         // of any length ends when the service comes back. Waits grow to a minute.
         attempts = std::min(attempts + 1, 64u);
-        const auto delay = options_.retry_wait ? options_.retry_wait(attempts)
-                                               : std::chrono::milliseconds(DxlinkProtocol::backoff(attempts));
         std::unique_lock lock(mutex_);
-        if (wake_.wait_for(lock, delay, [this] { return stopping_.load(); })) break;
+        if (wake_.wait_for(lock, retry_wait(attempts), [this] { return stopping_.load(); })) break;
       }
     }
     transport->close();

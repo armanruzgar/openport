@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "openport/md/files.hpp"
 #include "openport/md/recording.hpp"
 #include "openport/net/http.hpp"
 
@@ -56,9 +57,11 @@ class HistorySource {
 
 using ImportProgress = std::function<void(std::size_t completed, std::size_t total,
                                           std::uint64_t events)>;
-/// Creates a private temporary file, publishes it exclusively only on success.
+/// Creates a private temporary file, publishes it exclusively only on success. A complete
+/// import that cannot be published stays in its .import- folder, which the error names.
+/// `link` replaces the hard link in tests (publish_exclusive).
 [[nodiscard]] std::filesystem::path import_day(const ImportDay& request, HistorySource& source,
-                                              md::Date today, ImportProgress progress = {});
+                                              md::Date today, ImportProgress progress = {}, const md::LinkFile& link = {});
 using HistoryFactory = std::function<std::unique_ptr<HistorySource>()>;
 /// Validate all dates before transport; resume only matching, complete imports.
 /// A failed day leaves earlier completed days available for the next invocation.

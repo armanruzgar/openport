@@ -98,7 +98,10 @@ TEST(Schwab, RejectsInconsistentOrUntimedContractsAndFailedChains) {
   EXPECT_THROW((void)providers::parse_schwab_chain(json.dump(), "SPX"), std::runtime_error);
   call["putCall"] = "CALL";
   call["quoteTimeInLong"] = 1790263800;  // seconds-shaped clocks are not guessed
-  EXPECT_THROW((void)providers::parse_schwab_chain(json.dump(), "SPX"), std::runtime_error);
+  auto& put = json["putExpDateMap"]["2026-10-05:11"]["7400.0"][0];
+  put["quoteTimeInLong"] = 1790263799;
+  EXPECT_THROW((void)providers::parse_schwab_chain(json.dump(), "SPX"), std::runtime_error) << "no price has a time";
+  put["quoteTimeInLong"] = 1790263799000;
   call["quoteTimeInLong"] = 1790263800000;
   call["nonStandard"] = true;
   EXPECT_FALSE(providers::parse_schwab_chain(json.dump(), "SPX").options[0].contract.standard);
@@ -255,6 +258,68 @@ TEST(Schwab, DelayedAndUnstatedEntitlementAreReportedAsSuch) {
     test::BrokerSink sink;
     provider.poll_once(http, "SPX", {{"SPX"}}, sink);
     EXPECT_EQ(sink.all<md::ProviderStatus>().at(0).state, state);
+  }
+}
+
+// One priced option without a quote time failed the whole chain, on every poll.
+TEST(Schwab, AnUntimedPricedOptionIsLeftOutAndCounted) {
+  providers::SchwabProvider provider(options());
+  test::HttpStub http;
+  http.respond = fixture;
+  test::BrokerSink sink;
+  provider.poll_once(http, "SPX", {{"SPX"}}, sink);
+  ASSERT_EQ(sink.all<md::OptionQuote>().size(), 2u);
+  sink.events.clear();
+  http.respond = [](std::string_view url) {
+    auto reply = fixture(url);
+    if (url.find("/chains?") != std::string_view::npos) {
+      auto doc = Json::parse(reply.body);
+      doc["callExpDateMap"]["2026-10-05:11"]["7410.0"][0]["quoteTimeInLong"] = nullptr;
+      reply.body = doc.dump();
+    }
+    return reply;
+  };
+  provider.poll_once(http, "SPX", {{"SPX"}}, sink);
+  const auto status = sink.all<md::ProviderStatus>().at(0);
+  EXPECT_EQ(status.state, md::FeedState::Live);
+  EXPECT_TRUE(status.message.ends_with("; left out 1 priced options without a quote time")) << status.message;
+  EXPECT_EQ(sink.all<md::SnapshotComplete>().size(), 1u);
+  const auto quotes = sink.all<md::OptionQuote>();
+  ASSERT_EQ(quotes.size(), 1u) << "its earlier price is retired, not left to look current";
+  EXPECT_EQ(quotes[0].bid + quotes[0].ask, 0);
+}
+
+// Refresh tokens last seven days. An expired one was posted again on every poll, 1,440
+// times an hour for two symbols, with "OAuth HTTP 400" as the only explanation.
+TEST(Schwab, ARefusedLoginBacksOffAndSaysHowToRenewIt) {
+  for (const int refusal : {400, 401}) {
+    SCOPED_TRACE(refusal);
+    auto now = kNow;
+    auto settings = options();
+    settings.clock = [&now] { return now; };
+    providers::SchwabProvider provider(settings);
+    test::HttpStub http;
+    bool expired = true;
+    http.respond = [&](std::string_view url) {
+      return expired && url.ends_with("/oauth/token") ? net::HttpResponse{refusal, R"({"error":"secret"})"} : fixture(url);
+    };
+    test::BrokerSink sink;
+    const auto poll_for = [&](int minutes) {
+      for (int second = 0; second < minutes * 60; second += 5, now += 5 * md::kNanosPerSecond)
+        for (const auto* symbol : {"SPX", "SPY"}) provider.poll_once(http, symbol, {{"SPX", "SPY"}}, sink);
+    };
+    poll_for(60);
+    EXPECT_EQ(http.urls.size(), 4u) << "at 0, 5, 15 and 35 minutes, one login for both symbols";
+    for (const auto& status : sink.all<md::ProviderStatus>()) {
+      ASSERT_EQ(status.state, md::FeedState::Error);
+      for (const auto* part : {"(OAuth HTTP ", "refresh token has probably expired", "seven days", "SCHWAB_REFRESH_TOKEN and restart"})
+        ASSERT_NE(status.message.find(part), std::string::npos) << status.message;
+      ASSERT_EQ(status.message.find("secret"), std::string::npos);
+    }
+    expired = false;  // refused for another reason, now over
+    sink.events.clear();
+    poll_for(10);
+    EXPECT_EQ(sink.all<md::ProviderStatus>().back().message.find("login refused"), std::string::npos);
   }
 }
 

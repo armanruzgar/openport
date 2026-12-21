@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <regex>
 #include <stdexcept>
@@ -1277,5 +1278,54 @@ TEST(Cli, ABusyPortIsRefusedByItsFlagBeforeAnythingIsCreated) {
   EXPECT_NE(result.output.find("choose another --port"), std::string::npos) << result.output;
   EXPECT_FALSE(std::filesystem::exists(journal)) << result.output;
   EXPECT_FALSE(std::filesystem::exists(file.directory / "crash.log")) << result.output;
+}
+
+// A feed's error reaches the console once, when it starts or changes, and so does its end.
+TEST(Cli, AFeedErrorIsPrintedOnceAndSoIsItsRecovery) {
+  using openport::md::FeedState;
+  openport::startup::FeedReport report;
+  std::map<std::string, openport::server::UnderlyingHealth> feeds;
+  const auto fail = [&](const std::string& symbol, const std::string& reason, openport::md::Timestamp at) {
+    auto& health = feeds[symbol];
+    health.state = FeedState::Error;
+    health.message = health.last_error = "cboe " + symbol + ": " + reason;
+    health.last_error_time = at;
+  };
+  const auto recover = [&](const std::string& symbol, openport::md::Timestamp at) {
+    auto& health = feeds[symbol];
+    health.state = FeedState::Delayed;
+    health.message = "cboe " + symbol + ": 82 options";
+    health.last_success = at;
+  };
+  using Lines = std::vector<std::string>;
+  feeds["SPX"], feeds["SPY"];
+  EXPECT_EQ(report.update(feeds), Lines{}) << "connecting";
+  fail("SPX", "Cboe is refusing this client's requests (HTTP 403)", 10);
+  fail("SPY", "Cboe is refusing this client's requests (HTTP 403)", 10);
+  EXPECT_EQ(report.update(feeds), (Lines{"no data for SPX, SPY: cboe: Cboe is refusing this client's requests (HTTP 403)"}));
+  EXPECT_EQ(report.update(feeds), Lines{});
+  fail("SPY", "HTTP 503", 20);
+  EXPECT_EQ(report.update(feeds), (Lines{"no data for SPY: cboe: HTTP 503"}));
+  // Overdue or connecting again is no recovery; a finished poll is.
+  feeds["SPX"].state = FeedState::Connecting;
+  EXPECT_EQ(report.update(feeds), Lines{});
+  recover("SPX", 30);
+  recover("SPY", 30);
+  EXPECT_EQ(report.update(feeds), (Lines{"data arrives again for SPX, SPY"}));
+  EXPECT_EQ(report.update(feeds), Lines{});
+  fail("SPX", "Cboe is refusing this client's requests (HTTP 403)", 40);
+  EXPECT_EQ(report.update(feeds).size(), 1U) << "the same error after a recovery is news";
+  feeds.erase("SPX");
+  EXPECT_EQ(report.update(feeds), Lines{}) << "an underlying removed while running is not a recovery";
+}
+// `--am-settlement cboe` failed silently; the notice names the manual import.
+TEST(Cli, AFailedOpeningQuotationFetchNamesTheManualImport) {
+  using openport::startup::opening_quotation_notice;
+  EXPECT_EQ(opening_quotation_notice(""), "");
+  const auto notice = opening_quotation_notice("cboe SET history: Cboe is refusing this client's requests (HTTP 403)\n"
+                                               "cboe RLS history: HTTP 404");
+  EXPECT_EQ(notice, "--am-settlement cboe: cboe SET history: Cboe is refusing this client's requests (HTTP 403); "
+                    "cboe RLS history: HTTP 404. Expired AM positions wait for the value; to settle one by hand, use "
+                    "Settle in the terminal or POST /api/settlements");
 }
 }  // namespace

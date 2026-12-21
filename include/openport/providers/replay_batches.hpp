@@ -17,7 +17,8 @@ struct ReplayBatch {
 };
 
 /// Thread-free, lossless batching shared by playback and verification. Snapshots
-/// end at SnapshotComplete; streams end on integral market-second boundaries.
+/// end at SnapshotComplete; streams end on integral market-second boundaries. A recording
+/// without its clean end delivers what precedes the cut, then next() throws.
 class ReplayBatches {
  public:
   /// With `instants`, consecutive snapshots of one market time (one per underlying)
@@ -39,7 +40,7 @@ class ReplayBatches {
   std::map<md::InstrumentId, bool> admitted_;
   std::optional<md::RecordedEvent> pending_;
   std::optional<Part> ahead_;
-  /// A read error met while looking ahead, raised once the batch before it is delivered.
+  /// A read error met behind a batch, raised once that batch is delivered.
   std::exception_ptr failure_;
   md::Timestamp time_ = 0;
   bool snapshots_ = false;

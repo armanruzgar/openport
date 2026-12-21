@@ -48,6 +48,18 @@ class DatabentoRecovery {
   unsigned int failures_ = 0;
 };
 
+/// What one gateway session subscribes to, in order, and what the gateway replays of it
+/// first. A session after a reconnect replays definitions and statistics again: ids are
+/// unique only within a UTC day, so it cannot keep the ones it knew. It does not replay
+/// trades, which would count twice.
+struct DatabentoStream {
+  enum class Kind : std::uint8_t { Definitions, Statistics, Quotes, Trades };
+  Kind kind = Kind::Quotes;
+  bool replay = false;
+  friend bool operator==(const DatabentoStream&, const DatabentoStream&) = default;
+};
+[[nodiscard]] std::vector<DatabentoStream> databento_streams(bool trades, bool reconnected);
+
 /// Databento's OPRA feed is subscribed by option root ("parent" symbology). An
 /// index usually has more than one root: SPX -> {"SPX.OPT", "SPXW.OPT"}.
 [[nodiscard]] std::vector<std::string> databento_parent_symbols(std::string_view underlying);
@@ -67,6 +79,9 @@ class DatabentoMapper {
   void on_trade(const databento::TradeMsg& msg);
   void on_statistic(const databento::StatMsg& msg);
   void reset_health() { live_underlyings_.clear(); }
+  /// A new session's ids can name other contracts than the last one's: records wait for
+  /// its definitions. Contracts keep their OpenPort ids.
+  void forget_ids() { ids_.clear(); }
   /// Trades from `now`'s trading date may be missing (a reconnect replays none): its
   /// volume is no longer published as the day's cumulative volume.
   void volume_gap(md::Timestamp now);
@@ -99,8 +114,9 @@ class DatabentoMapper {
 ///
 /// Definitions and open interest are replayed from the start of the trading day so
 /// the whole chain arrives on connect; quotes (consolidated BBO, one-second samples
-/// by default) and trades stream live. Databento sends no Greeks: OpenPort computes
-/// them from these quotes.
+/// by default) and trades stream live. A reconnect replays definitions and open interest
+/// again (databento_streams). Databento sends no Greeks: OpenPort computes them from
+/// these quotes.
 ///
 /// Connect and auth each have a five-second SDK timeout; retry sleeps are
 /// interruptible. The pinned SDK still performs synchronous DNS resolution,

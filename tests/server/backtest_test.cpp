@@ -1,8 +1,10 @@
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <sys/wait.h>
 #include <gtest/gtest.h>
+#include "openport/md/recording_directory.hpp"
 #include "openport/server/backtest.hpp"
 #include "openport/trading/events.hpp"
 #include "openport/server/plans.hpp"
@@ -1620,6 +1622,115 @@ TEST(Backtest, CliJointSelectorsRunDeterministicallyAndRejectInvalidLists) {
   }
 }
 }  // namespace
+
+namespace {
+/// One server recording two dates into `directory`, as with --record-dir: after 17:00 ET a
+/// delayed feed goes on with the first date's last snapshots, in the second date's file.
+void record_continuously(const std::filesystem::path& directory, const std::vector<std::filesystem::path>& days) {
+  md::RecordingHeader header = md::RecordingReader(days[0]).header();
+  md::Timestamp time = header.started;
+  md::RecordingDirectory::Options options;
+  options.recording.clock = [&] { return time; };
+  test::DiscardEvents discard;
+  md::RecordingDirectory recording(directory, header, discard, options);
+  md::InstrumentId defined = 0;
+  for (const auto& day : days) {
+    md::RecordingReader reader(day);
+    std::map<md::InstrumentId, md::InstrumentId> ids;  // a feed never uses an id twice
+    std::map<std::string, md::Event> last;
+    while (auto record = reader.next()) {
+      time = record->received;
+      std::visit([&](auto& value) {
+        if constexpr (requires { value.contract; }) ids[value.id] = defined++;
+        if constexpr (requires { value.id; }) value.id = ids.at(value.id);
+        if constexpr (requires { value.underlying; }) last.insert_or_assign(value.underlying, value);
+      }, record->event);
+      recording.publish(record->event);
+    }
+    const auto evening = md::new_york_to_utc(md::trading_date(time), 17, 5);
+    for (int poll = 0; poll < 3; ++poll) {
+      time = evening + poll * md::kNanosPerMinute;
+      for (const auto& [symbol, snapshot] : last) recording.publish(snapshot);
+    }
+  }
+  recording.close();
+  ASSERT_TRUE(recording.error().empty()) << recording.error();
+}
+}  // namespace
+
+// `--recordings DIR` plays the directory a server recorded into: files that open with the
+// previous date's snapshots, and the files outages left there. One such file refused all.
+TEST(Backtest, RecordingsDirectoryPlaysEachDateAndSkipsFilesWithoutTheirOwn) {
+  test::RecordingFile storage;
+  std::vector<std::filesystem::path> days;
+  json files = json::array();
+  for (const int day : {14, 16}) {
+    days.push_back(joint_recorded_day(storage.directory, {2026, 9, day}));
+    files.push_back({{"file", days.back().string()}});
+  }
+  const auto directory = storage.directory / "recordings";
+  record_continuously(directory, days);
+  {
+    // As a build before the fix left the 15th: the 14th's quotes and the outage's errors.
+    md::RecordingHeader header = md::RecordingReader(days[0]).header();
+    header.started = md::new_york_to_utc({2026, 9, 14}, 17, 0);
+    md::RecordingSink::Options options;
+    options.clock = [] { return md::new_york_to_utc({2026, 9, 15}, 11, 0); };
+    test::DiscardEvents discard;
+    md::RecordingSink sink(directory / "outage.oprec", header, discard, options);
+    sink.publish(md::UnderlyingQuote{"SPX", md::new_york_to_utc({2026, 9, 14}, 9, 32), 5000, 5000, 5000});
+    sink.publish(md::ProviderStatus{options.clock(), md::FeedState::Error, "simulated SPX: HTTP 403", "SPX"});
+    sink.close();
+  }
+  { std::ofstream hidden(directory / "._outage.oprec"); hidden << "Mac OS X"; }
+  std::vector<std::string> notes;
+  const auto names = server::backtest_recordings(directory, notes);
+  ASSERT_EQ(names.size(), 2U);
+  EXPECT_NE(names[0].find("2026-09-14"), std::string::npos);
+  EXPECT_EQ(notes, std::vector<std::string>{"skipping outage.oprec: it has no market data of 2026-09-15, the date it was "
+                                            "recorded on; --days can still name it"});
+  json listed = json::array();
+  for (const auto& name : names) listed.push_back({{"file", (directory / name).string()}});
+  const json plan{{"initial_cash", "50000"}, {"rules", {{"profit_target", "1000"}, {"max_drawdown", "0"}}}};
+  const auto clean = joint_recorded_request(files, plan), recorded = joint_recorded_request(listed, plan);
+  ASSERT_EQ(recorded.days.size(), 2U);
+  EXPECT_EQ(recorded.days[1].date, (md::Date{2026, 9, 16}));
+  const std::atomic_bool cancel{false};
+  const auto expected = server::run_backtest(clean, storage.directory / "clean", cancel);
+  const auto report = server::run_backtest(recorded, storage.directory / "recorded", cancel);
+  ASSERT_EQ(report.at("status"), "completed") << report.at("errors").dump();
+  EXPECT_GT(report.at("summary").at("trades"), 0);
+  EXPECT_EQ(report.at("summary"), expected.at("summary")) << "the earlier date's snapshots change no trade";
+  for (const auto& journal : report.at("journals")) {
+    const auto verified = server::verify_run(storage.directory / "recorded" / journal.get<std::string>());
+    EXPECT_TRUE(verified.matched) << journal << ": " << verified.message;
+  }
+  // A recorded demo or replay has its market's dates, not the one it was recorded on.
+  for (const std::string provider : {"demo", "replay (cboe)"}) {
+    const auto simulated = storage.directory / ("of " + provider.substr(0, 4));
+    std::filesystem::create_directory(simulated);
+    md::RecordingReader reader(days[0]);
+    auto header = reader.header();
+    header.provider = provider;
+    header.started = md::new_york_to_utc({2026, 11, 12}, 10, 0);
+    std::vector<md::Event> events;
+    while (const auto record = reader.next()) events.push_back(record->event);
+    test::record_events(simulated / "day.oprec", events, header);
+    std::vector<std::string> skipped;
+    EXPECT_EQ(server::backtest_recordings(simulated, skipped), std::vector<std::string>{"day.oprec"}) << provider;
+    EXPECT_TRUE(skipped.empty()) << provider;
+  }
+  // A restart within a date leaves two files of it: both are named, and what to do.
+  std::filesystem::copy_file(days[1], directory / "restarted.oprec");
+  try {
+    (void)server::backtest_recordings(directory, notes);
+    ADD_FAILURE() << "two files of one date";
+  } catch (const std::invalid_argument& error) {
+    const std::string message = error.what();
+    for (const auto& part : {names[1], std::string("restarted.oprec"), std::string("both of 2026-09-16"), std::string("--days")})
+      EXPECT_NE(message.find(part), std::string::npos) << message;
+  }
+}
 
 TEST(Backtest, VolumeRuleAllowsOpeningFillsForGeneratedAndExplicitScenarioDays) {
   const test::SanitizerScenarioScale scale;

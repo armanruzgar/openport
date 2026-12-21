@@ -123,7 +123,7 @@ std::vector<HistoryWindow> history_windows(const ImportDay& request, md::Date to
 }
 
 std::filesystem::path import_day(const ImportDay& request, HistorySource& source,
-                                  md::Date today, ImportProgress progress) {
+                                  md::Date today, ImportProgress progress, const md::LinkFile& link) {
   const auto windows = history_windows(request, today);
   if (request.output.empty()) throw std::invalid_argument("import: output directory is empty");
   std::filesystem::create_directories(request.output);
@@ -294,8 +294,13 @@ std::filesystem::path import_day(const ImportDay& request, HistorySource& source
     if (quote_counts[symbol] == 0) throw std::runtime_error("import: no option quote data for " + symbol + " on this day with these filters");
   recording.close();
   if (!recording.error().empty()) throw std::runtime_error(recording.error());
-  // link is atomic and refuses an existing destination, including a symlink.
-  std::filesystem::create_hard_link(partial, result);
+  // Atomic, and refuses an existing destination, including a symlink.
+  if (const auto ec = md::publish_exclusive(partial, result, link)) {
+    // The import is complete and may have been billed: keep it rather than lose it.
+    temporary.path.clear();
+    throw std::runtime_error("import: cannot publish " + result.filename().string() + " (" + ec.message() +
+                             "); the complete recording is kept at " + partial.string());
+  }
   return result;
 }
 

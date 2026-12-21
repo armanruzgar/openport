@@ -149,6 +149,47 @@ TEST(Databento, AReusedIdFollowsItsLatestDefinitionAndAContractKeepsItsId) {
   EXPECT_EQ(quote_for(77, 30), 0u);
 }
 
+// A stream that reconnects on a later UTC day meets new ids. Kept ids put one contract's
+// quotes on another until its definition came, which a plain resubscription never replays.
+TEST(Databento, AReconnectForgetsIdsAndReplaysDefinitions) {
+  Collector sink;
+  providers::DatabentoMapper mapper(sink);
+  const auto quote = [&](std::uint32_t vendor) {
+    db::CbboMsg message{};
+    stamp(message, db::RType::Cbbo1S, vendor, 10);
+    message.levels[0].bid_px = kScale;
+    message.levels[0].ask_px = 2 * kScale;
+    feed(mapper, message);
+  };
+  auto call = definition(1234, "SPXW  261021C07400000", db::InstrumentClass::Call);
+  feed(mapper, call);
+  quote(1234);
+  ASSERT_EQ(sink.all<md::OptionQuote>().size(), 1u);
+  mapper.forget_ids();
+  quote(1234);
+  EXPECT_EQ(sink.all<md::OptionQuote>().size(), 1u) << "whose id this is now is not known yet";
+  EXPECT_EQ(mapper.undefined_records(), 1u);
+  auto put = definition(1234, "SPXW  261022P07450000", db::InstrumentClass::Put);
+  auto again = definition(55, "SPXW  261021C07400000", db::InstrumentClass::Call);
+  feed(mapper, put);
+  feed(mapper, again);
+  quote(1234);
+  quote(55);
+  const auto quotes = sink.all<md::OptionQuote>();
+  ASSERT_EQ(quotes.size(), 3u);
+  EXPECT_EQ(quotes[1].id, 1u);
+  EXPECT_EQ(quotes[2].id, 0u) << "a contract keeps its OpenPort id";
+  EXPECT_EQ(sink.all<md::ContractDefinition>().size(), 2u);
+
+  using Kind = providers::DatabentoStream::Kind;
+  using Streams = std::vector<providers::DatabentoStream>;
+  EXPECT_EQ(providers::databento_streams(true, false),
+            (Streams{{Kind::Definitions, true}, {Kind::Statistics, true}, {Kind::Quotes, false}, {Kind::Trades, true}}));
+  EXPECT_EQ(providers::databento_streams(true, true),
+            (Streams{{Kind::Definitions, true}, {Kind::Statistics, true}, {Kind::Quotes, false}, {Kind::Trades, false}}));
+  EXPECT_EQ(providers::databento_streams(false, true).size(), 3u);
+}
+
 TEST(Databento, VolumeIsNotPublishedAsTheDaysAfterAGapUntilTheNextDay) {
   Collector sink;
   providers::DatabentoMapper mapper(sink);

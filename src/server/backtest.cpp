@@ -5,13 +5,17 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
+#include <map>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <thread>
 #include <fcntl.h>
 #include <unistd.h>
+#include "openport/providers/demo.hpp"
 #include "openport/providers/replay_batches.hpp"
 #include "openport/server/plans.hpp"
 #include "openport/trading/history.hpp"
@@ -147,6 +151,59 @@ struct TemporaryRecording {
     std::filesystem::remove(file.string() + ".end", ignored);
     std::filesystem::remove(file.string() + ".end.tmp", ignored);
   }
+};
+/// The trading date a recording plays as: the one it was recorded on when it has data of
+/// that date, else the date its data begins on. No date without any market data. A demo or
+/// a replay was recorded on a date its market knows nothing of.
+struct RecordedDate {
+  std::optional<md::Date> date;
+  bool own = false;  ///< It has data of the date it was recorded on, or of a later one.
+};
+RecordedDate recorded_date(const std::filesystem::path& file) {
+  md::RecordingReader reader(file);
+  providers::ReplayBatches batches(reader, reader.header().subscription);
+  const auto& provider = reader.header().provider;
+  const bool simulated = providers::simulated_provider(provider) || provider.starts_with("replay");
+  const auto recorded = md::trading_date(reader.header().started);
+  std::optional<md::Date> first;
+  while (const auto batch = batches.next()) {
+    if (batch->time <= 0) return {};
+    const auto date = md::trading_date(batch->time);
+    if (simulated) return {date, true};
+    if (!first) first = date;
+    if (date == recorded) return {date, true};
+    if (recorded < date) return {first, *first == date};
+  }
+  return {first, false};
+}
+/// A recording's batches for its trading date. A server that runs across 17:00 ET opens
+/// the next date's file with the last values it had and, until that date's data arrives,
+/// goes on with the previous date's late or repeated snapshots: they open the first batch
+/// of the date, as what was known before it, and are no batches of their own.
+class DayBatches {
+ public:
+  DayBatches(md::RecordingReader& reader, const md::Subscription& subscription, md::Date date)
+      : batches_(reader, subscription), date_(date) {}
+  std::optional<providers::ReplayBatch> next() {
+    std::vector<md::Event> before;
+    while (auto batch = batches_.next()) {
+      const auto date = md::trading_date(batch->time);
+      if (date_ < date || (started_ && date < date_))
+        throw std::invalid_argument("Each recording must contain exactly one trading day");
+      if (date == date_) {
+        started_ = true;
+        batch->events.insert(batch->events.begin(), std::make_move_iterator(before.begin()), std::make_move_iterator(before.end()));
+        return batch;
+      }
+      before.insert(before.end(), std::make_move_iterator(batch->events.begin()), std::make_move_iterator(batch->events.end()));
+    }
+    return {};
+  }
+
+ private:
+  providers::ReplayBatches batches_;
+  md::Date date_;
+  bool started_ = false;
 };
 struct Prepared {
   std::filesystem::path file;
@@ -742,12 +799,12 @@ BacktestRequest parse_backtest(const json& body, const json& catalogue,
         day.file = resolved.path;
       } else day.file = recordings / name;
       if (!std::filesystem::is_regular_file(day.file)) throw std::invalid_argument("Recording does not exist");
-      md::RecordingReader reader(day.file);
-      providers::ReplayBatches batches(reader, reader.header().subscription);
-      const auto first = batches.next();
-      if (!first || first->time <= 0) throw std::invalid_argument("Recording has no market time");
-      day.date = md::trading_date(first->time);
+      const auto recorded = recorded_date(day.file);
+      if (!recorded.date) throw std::invalid_argument("Recording has no market time");
+      day.date = *recorded.date;
       if (result.config.rules.max_volume_percent != 0) {
+        md::RecordingReader reader(day.file);
+        providers::ReplayBatches batches(reader, reader.header().subscription);
         const auto carries_volume = [&](const auto& batch) {
           return std::any_of(batch.events.begin(), batch.events.end(), [&](const auto& event) {
             const auto* volume = std::get_if<md::OptionVolume>(&event);
@@ -756,7 +813,7 @@ BacktestRequest parse_backtest(const json& body, const json& catalogue,
                 volume->contracts <= 9'007'199'254'740'991.0 && std::trunc(volume->contracts) == volume->contracts;
           });
         };
-        bool volume = carries_volume(*first);
+        bool volume = false;
         while (!volume) {
           const auto batch = batches.next();
           if (!batch) break;
@@ -780,6 +837,34 @@ BacktestRequest parse_backtest(const json& body, const json& catalogue,
     result.days.push_back(std::move(day));
   }
   return result;
+}
+
+std::vector<std::string> backtest_recordings(const std::filesystem::path& directory, std::vector<std::string>& notes) {
+  std::vector<std::pair<md::Timestamp, std::string>> files;
+  for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+    const auto name = entry.path().filename().string();
+    // macOS keeps a hidden ._NAME beside each file on a disk without extended attributes.
+    if (!entry.is_regular_file() || entry.path().extension() != ".oprec" || name.starts_with('.')) continue;
+    files.emplace_back(md::RecordingReader(entry.path()).header().started, name);
+  }
+  std::sort(files.begin(), files.end());
+  std::vector<std::string> names;
+  std::map<md::Date, std::string> dates;
+  for (const auto& [started, name] : files) {
+    const auto recorded = recorded_date(directory / name);
+    if (!recorded.own) {
+      notes.push_back("skipping " + name + ": it has no market data of " + md::format_date(md::trading_date(started)) +
+                      ", the date it was recorded on" + (recorded.date ? "; --days can still name it" : ""));
+      continue;
+    }
+    if (const auto [same, added] = dates.emplace(*recorded.date, name); !added)
+      throw std::invalid_argument(same->second + " and " + name + " are both of " + md::format_date(*recorded.date) +
+                                  " (a restart begins a new file), and a backtest day is one file; move one of them "
+                                  "out of the directory, or list the files to play with --days");
+    names.push_back(name);
+  }
+  if (names.empty()) throw std::invalid_argument("No recording in " + directory.string() + " has market data of its own date");
+  return names;
 }
 
 void write_backtest_report(const std::filesystem::path& file, const json& report) {
@@ -811,11 +896,10 @@ json run_backtest(const BacktestRequest& request, const std::filesystem::path& d
   const auto consume = [&](Desk& desk, const Prepared& input, const BacktestDay& day, bool attempt, const md::Subscription& subscription,
       EntryReasons& entries) {
     md::RecordingReader reader(input.file);
-    providers::ReplayBatches batches(reader, subscription);
+    DayBatches batches(reader, subscription, day.date);
     std::size_t count = 0;
     while (const auto batch = batches.next()) {
       check_cancel(cancel);
-      if (md::trading_date(batch->time) != day.date) throw std::invalid_argument("Each recording must contain exactly one trading day");
       desk.replay_batch(batch->events, batch->received, batch->time);
       check_desk(desk);
       entries.observe(*desk.trading_view());

@@ -127,6 +127,22 @@ TEST(Api, StatusIncludesRunningVersionBeforeMarketDataArrives) {
   }
 }
 
+// A replay's clock is 0 until its first event: that is no session in 1970.
+TEST(Api, StatusBeforeAReplaysFirstEventHasNoNextOpen) {
+  class Waiting final : public server::MetricsSource {
+   public:
+    std::vector<std::string> symbols() const override { return {}; }
+    std::shared_ptr<const analytics::UnderlyingMetrics> metrics(const std::string&) const override { return nullptr; }
+    server::EngineStatus status() const override { return {}; }
+    md::Timestamp wall_time() const override { return 0; }
+  } source;
+  for (const auto& market : {get(source, "/api/status")["market"], json::parse(server::tick_message(source))["market"]}) {
+    EXPECT_FALSE(market["open"].get<bool>());
+    EXPECT_TRUE(market["next_open"].is_null()) << market;
+    EXPECT_EQ(market["note"].get<std::string>(), "no market time yet");
+  }
+}
+
 TEST(Api, TradableUnderlyingFlagUsesContractsAndIsIncludedInTicks) {
   test::SyntheticChain chain;
   auto m = analytics::analyze(chain.book.underlyings().at("SPX"), chain.book, chain.as_of);

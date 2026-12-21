@@ -27,7 +27,7 @@ ReplayBatches::ReplayBatches(md::RecordingReader& reader, const md::Subscription
   while (const auto record = reader_.next()) {
     if (std::holds_alternative<md::SnapshotComplete>(record->event) || std::holds_alternative<md::SnapshotHeartbeat>(record->event)) { snapshots_ = true; break; }
   }
-  if (!reader_.diagnostic().empty()) throw std::runtime_error("replay: " + reader_.diagnostic());
+  // A stream cut off by a crash still plays up to the cut, where read() reports it.
   reader_.rewind();
 }
 bool ReplayBatches::include(const md::Event& event) {
@@ -57,7 +57,11 @@ std::optional<ReplayBatches::Part> ReplayBatches::read() {
   while (true) {
     auto record = pending_ ? std::exchange(pending_, {}) : reader_.next();
     if (!record) {
-      if (!reader_.diagnostic().empty()) throw std::runtime_error("replay: " + reader_.diagnostic());
+      if (reader_.diagnostic().empty()) break;
+      const std::runtime_error damage("replay: " + reader_.diagnostic());
+      // A stream's last second is as good as it was received; a partial snapshot is not.
+      if (snapshots_ || batch.events.empty()) throw damage;
+      failure_ = std::make_exception_ptr(damage);
       break;
     }
     if (!include(record->event)) continue;

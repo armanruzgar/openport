@@ -63,6 +63,16 @@ std::vector<std::string> databento_parent_symbols(std::string_view underlying) {
   return symbols;
 }
 
+std::vector<DatabentoStream> databento_streams(bool trades, bool reconnected) {
+  using Kind = DatabentoStream::Kind;
+  // The live gateway replays up to 24 hours on request: replay today's definitions
+  // and open interest so the full chain is known before the first quote.
+  std::vector<DatabentoStream> streams{{Kind::Definitions, true}, {Kind::Statistics, true}, {Kind::Quotes, false}};
+  // Trades replay too: OptionVolume is the day's cumulative volume, not since connect.
+  if (trades) streams.push_back({Kind::Trades, !reconnected});
+  return streams;
+}
+
 void DatabentoMapper::on_record(const db::Record& record) {
   if (const auto* def = record.GetIf<db::InstrumentDefMsg>()) {
     on_definition(*def);
@@ -250,20 +260,22 @@ void DatabentoProvider::start(const md::Subscription& subscription, md::EventSin
                               .SetDataset(db::Dataset::OpraPillar)
                               .BuildThreaded());
 
-  // The live gateway replays up to 24 hours on request: replay today's definitions
-  // and open interest so the full chain is known before the first quote.
-  const auto replay_from = db::UnixNanos{std::chrono::duration_cast<db::UnixNanos::duration>(
-      std::chrono::system_clock::now().time_since_epoch() - std::chrono::hours(23))};
-  session->client->Subscribe(symbols, db::Schema::Definition, db::SType::Parent, replay_from);
-  session->client->Subscribe(symbols, db::Schema::Statistics, db::SType::Parent, replay_from);
-  session->client->Subscribe(symbols,
-                             options_.quotes == QuoteSchema::Cbbo1s ? db::Schema::Cbbo1S
-                                                                    : db::Schema::Cmbp1,
-                             db::SType::Parent);
-  // Trades replay too: OptionVolume is the day's cumulative volume, not since connect.
-  if (options_.trades) session->client->Subscribe(symbols, db::Schema::Trades, db::SType::Parent, replay_from);
-
   Session* raw = session.get();
+  const auto subscribe = [raw, symbols = std::move(symbols), quotes = options_.quotes, trades = options_.trades](bool reconnected) {
+    const auto replay_from = db::UnixNanos{std::chrono::duration_cast<db::UnixNanos::duration>(
+        std::chrono::system_clock::now().time_since_epoch() - std::chrono::hours(23))};
+    for (const auto& stream : databento_streams(trades, reconnected)) {
+      const auto schema = stream.kind == DatabentoStream::Kind::Definitions  ? db::Schema::Definition
+                          : stream.kind == DatabentoStream::Kind::Statistics ? db::Schema::Statistics
+                          : stream.kind == DatabentoStream::Kind::Trades     ? db::Schema::Trades
+                          : quotes == QuoteSchema::Cbbo1s                    ? db::Schema::Cbbo1S
+                                                                             : db::Schema::Cmbp1;
+      if (stream.replay) raw->client->Subscribe(symbols, schema, db::SType::Parent, replay_from);
+      else raw->client->Subscribe(symbols, schema, db::SType::Parent);
+    }
+  };
+  subscribe(false);
+
   session->client->Start(
       [raw](db::Metadata&&) {
         raw->status(md::FeedState::Connecting, "metadata received; waiting for quotes");
@@ -279,7 +291,7 @@ void DatabentoProvider::start(const md::Subscription& subscription, md::EventSin
         raw->mapper.on_record(record);
         return db::KeepGoing::Continue;
       },
-      [raw](const std::exception& error) {
+      [raw, subscribe](const std::exception& error) {
         const std::lock_guard client_lock(raw->client_mutex);
         if (raw->stopping) return db::LiveThreaded::ExceptionAction::Stop;
         auto report = [raw](const std::string& message) {
@@ -287,10 +299,16 @@ void DatabentoProvider::start(const md::Subscription& subscription, md::EventSin
         };
         report(error.what());
         raw->mapper.reset_health();
-        // A resubscription replays nothing, so the trades of the outage are lost.
+        // A reconnect does not replay trades, so those of the outage are lost.
         raw->mapper.volume_gap(md::now());
         const bool recovered = raw->recovery.recover(
-            [raw] { raw->client->Reconnect(); }, [raw] { raw->client->Resubscribe(); },
+            [raw] { raw->client->Reconnect(); },
+            [raw, &subscribe] {
+              // Not the SDK's Resubscribe(), which drops the start of every subscription.
+              raw->mapper.forget_ids();
+              raw->client->Subscriptions().clear();
+              subscribe(true);
+            },
             [raw](std::chrono::seconds delay) { return raw->wait(delay); }, report);
         return recovered && !raw->stopping ? db::LiveThreaded::ExceptionAction::Restart
                                            : db::LiveThreaded::ExceptionAction::Stop;

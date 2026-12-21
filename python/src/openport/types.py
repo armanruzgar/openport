@@ -201,7 +201,7 @@ class Trades(TypedDict):
 
 class Portfolio(TypedDict):
     account_version: str
-    time: str
+    time: str | None
     cash: str
     equity: str
     positions: list[JSON]
@@ -505,7 +505,7 @@ class Evaluation(EvaluationProgress):
     enabled: bool
     attempt: int
     status: str
-    started: str
+    started: str | None
     starting_balance: str
     equity: str
     marked: bool
@@ -519,13 +519,13 @@ class Evaluation(EvaluationProgress):
     decided_at: str | None
     decided_equity: str | None
     decision: str | None
-    day: str
+    day: str | None
     day_open_equity: str
     day_close_equity: str
     days: list[JSON]
     floor_locked: bool
     qualifying_days: int
-    cycle_started: str
+    cycle_started: str | None
     payouts: list[JSON]
 
 
@@ -563,7 +563,7 @@ class CashFlowHistory(TypedDict, total=False):
 
 class Account(AccountStorage, CashFlowHistory):
     account_version: str
-    time: str
+    time: str | None
     rules: AccountRules
     evaluation: Evaluation
     costs: ProgramCosts
@@ -737,7 +737,7 @@ class RiskProfileOptions(TypedDict, total=False):
 
 class RiskProfile(RiskProfileOptions):
     account_version: str
-    time: str
+    time: str | None
     underlying: str | None
     benchmark: str | None
     reference: str
@@ -839,7 +839,7 @@ class Hedge(TypedDict):
 
 class HedgeSuggestions(TypedDict):
     account_version: str
-    time: str
+    time: str | None
     scope: str
     target: Literal["delta", "vega", "grid"]
     utilisation: float
@@ -1009,7 +1009,7 @@ class Calibration(TypedDict):
 
 class HistoricalRisk(TypedDict):
     account_version: str
-    time: str
+    time: str | None
     stress: list[JSON]
     sticky_strike: JSON
     atm_vol_change: JSON
@@ -1023,7 +1023,7 @@ class ScenarioAnalysisOptions(TypedDict, total=False):
 
 class ScenarioAnalysis(ScenarioAnalysisOptions):
     account_version: str
-    time: str
+    time: str | None
     mode: str
     benchmark: str
     betas: list[JSON]

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include <boost/asio/ip/address.hpp>
+#include "openport/server/engine.hpp"
 #include "openport/server/web_policy.hpp"
 #include "openport/md/files.hpp"
 #include <fcntl.h>
@@ -231,6 +233,48 @@ inline void install_crash_log(const std::filesystem::path& path, std::string_vie
   action.sa_flags = SA_RESETHAND;
   for (const int signal : {SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE})
     if (sigaction(signal, &action, nullptr) != 0) throw std::runtime_error("cannot install fatal signal handler");
+}
+
+/// The feed's errors for stderr: an underlying's error once, when it changes, and its
+/// recovery once data arrives again. Underlyings that fail for one reason share a line.
+class FeedReport {
+ public:
+  std::vector<std::string> update(const std::map<std::string, server::UnderlyingHealth>& underlyings) {
+    std::map<std::string, std::string> failed;  // reason -> symbols
+    std::string recovered;
+    const auto list = [](std::string& symbols, const std::string& symbol) { symbols += (symbols.empty() ? "" : ", ") + symbol; };
+    std::erase_if(reported_, [&](const auto& entry) { return !underlyings.contains(entry.first); });
+    for (const auto& [symbol, health] : underlyings) {
+      auto& reported = reported_[symbol];
+      if (health.state == md::FeedState::Error) {
+        if (!health.message.empty() && health.message != reported) {
+          // "cboe SPX: HTTP 503" names the symbol the line already does.
+          auto reason = health.message;
+          if (const auto at = reason.find(" " + symbol + ": "); at != std::string::npos) reason.erase(at, symbol.size() + 1);
+          list(failed[reason], symbol);
+          reported = health.message;
+        }
+      } else if (!reported.empty() && health.last_success > health.last_error_time) {
+        list(recovered, symbol);
+        reported.clear();
+      }
+    }
+    std::vector<std::string> lines;
+    for (const auto& [reason, symbols] : failed) lines.push_back("no data for " + symbols + ": " + reason);
+    if (!recovered.empty()) lines.push_back("data arrives again for " + recovered);
+    return lines;
+  }
+
+ private:
+  std::map<std::string, std::string> reported_;  ///< by symbol, the error on stderr; empty while it works
+};
+
+/// What a failed fetch of the published AM settlement values means, on one line.
+inline std::string opening_quotation_notice(std::string error) {
+  if (error.empty()) return error;
+  for (std::size_t at = 0; (at = error.find('\n', at)) != std::string::npos;) error.replace(at, 1, "; ");
+  return "--am-settlement cboe: " + error +
+         ". Expired AM positions wait for the value; to settle one by hand, use Settle in the terminal or POST /api/settlements";
 }
 
 }  // namespace openport::startup

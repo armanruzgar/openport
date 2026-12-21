@@ -318,6 +318,39 @@ TEST_F(Failover, AFlappingPrimaryStaysOnTheBackupUntilItHoldsSteady) {
   EXPECT_EQ(sink.all<md::ProviderStatus>().back().feed, "tradier");
 }
 
+// The wait for a steady primary protects a working backup. A backup that fails left the
+// underlying without data although the primary had it.
+TEST_F(Failover, AFailedBackupIsLeftAtThePrimarysFirstFreshUpdate) {
+  primary_snapshot();
+  primary->send(status(md::FeedState::Error));
+  at(30);
+  ASSERT_TRUE(provider->on_backup("SPX"));
+  backup->send(status(md::FeedState::Error, "SPX", "cboe SPX: HTTP 403"));
+  at(60);
+  EXPECT_TRUE(provider->on_backup("SPX")) << "neither feed works";
+  sink.events.clear();
+  now += kSecond;
+  primary->send(md::OptionQuote{7, now, 32.1, 32.6, 12, 30});
+  primary->send(md::SnapshotComplete{"SPX", now});
+  primary->send(status(md::FeedState::Live));
+  ASSERT_FALSE(provider->on_backup("SPX")) << "at once, not after --fallback-seconds";
+  EXPECT_EQ(sink.all<md::ProviderStatus>().back().feed, "tradier");
+  ASSERT_FALSE(sink.all<md::OptionQuote>().empty());
+  EXPECT_DOUBLE_EQ(sink.all<md::OptionQuote>()[0].bid, 32.1);
+  // The other order: the primary is back but not yet steady when the backup fails.
+  primary->send(status(md::FeedState::Error));
+  backup->send(status(md::FeedState::Delayed));
+  at(91);
+  ASSERT_TRUE(provider->on_backup("SPX"));
+  at(100);
+  primary->send(md::SnapshotComplete{"SPX", now});
+  primary->send(status(md::FeedState::Live));
+  EXPECT_TRUE(provider->on_backup("SPX")) << "a working backup is kept until the primary is steady";
+  at(101);
+  backup->send(status(md::FeedState::Error, "SPX", "cboe SPX: HTTP 403"));
+  EXPECT_FALSE(provider->on_backup("SPX"));
+}
+
 TEST_F(Failover, NoUnderlyingMovesOntoABackupThatCouldNotStart) {
   backup->refuse = true;
   primary_snapshot();

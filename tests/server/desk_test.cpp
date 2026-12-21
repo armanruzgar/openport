@@ -1642,6 +1642,37 @@ TEST(ReplayBatches, ATruncatedRecordingDeliversItsLastCompleteInstantBeforeFaili
   }
 }
 
+// A stream has no SnapshotComplete, so looking for one met the cut before anything was
+// delivered, and a crash made the whole recording unplayable.
+TEST(ReplayBatches, ATruncatedStreamPlaysUpToTheCutBeforeFailing) {
+  test::RecordingFile file;
+  const auto header = test::recording_header();
+  const auto at = [](int second) { return md::new_york_to_utc({2026, 9, 22}, 10, 0) + second * md::kNanosPerSecond; };
+  std::vector<md::Event> events{md::ContractDefinition{0, *md::parse_osi("SPXW261016C07400000")}};
+  for (int second = 0; second < 5; ++second)
+    for (int tick = 0; tick < 3; ++tick)
+      events.push_back(md::OptionQuote{0, at(second) + tick * 1000, 1.0 + second, 1.1 + second, 1, 1});
+  test::record_events(file.path, events, header);
+  std::filesystem::remove(file.path.string() + ".end");
+  std::filesystem::resize_file(file.path, std::filesystem::file_size(file.path) - 1);
+  md::RecordingReader reader(file.path);
+  providers::ReplayBatches batches(reader, header.subscription);
+  EXPECT_FALSE(batches.snapshot_feed());
+  std::size_t delivered = 0;
+  md::Timestamp last = 0;
+  std::string damage;
+  try {
+    while (const auto batch = batches.next()) {
+      delivered += batch->events.size();
+      last = batch->time;
+    }
+  } catch (const std::runtime_error& error) { damage = error.what(); }
+  EXPECT_EQ(delivered, events.size()) << "the second the cut fell in too";
+  EXPECT_GE(last, at(4));
+  EXPECT_EQ(damage, "replay: recording truncated: missing clean end; recovered all complete records");
+  EXPECT_THROW((void)batches.next(), std::runtime_error);
+}
+
 TEST(MarketInstants, LatencyFillsOnTheNextInstantsQuoteNotOneAnotherUnderlyingReoffered) {
   // B01: QQQ's snapshot of 10:00:15 comes first. Applied alone, it re-offered SPX's
   // 10:00 quote at 10:00:15, which released the delayed order at the price it was sent at.

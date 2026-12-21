@@ -80,6 +80,8 @@ json spot_source_json(const UnderlyingMetrics& m) {
 }
 
 json market_json(md::Timestamp ts) {
+  // A replay's clock before its first event has no session.
+  if (ts <= 0) return {{"open", false}, {"note", "no market time yet"}, {"next_open", nullptr}};
   const auto session = md::market_session(ts);
   return {{"open", session.open},
           {"note", session.note},

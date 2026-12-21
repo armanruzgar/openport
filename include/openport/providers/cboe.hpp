@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "openport/md/bars.hpp"
+#include "openport/providers/request_budget.hpp"
 #include "openport/providers/snapshot.hpp"
 
 namespace openport::providers {
@@ -89,8 +90,9 @@ enum class CboeChart : std::uint8_t { Intraday, Daily };
 /// Keeps chart history current from Cboe's free chart files on its own thread: the
 /// latest session's minute bars every minute while a regular session is open or
 /// just closed (every 15 minutes otherwise), and daily bars every hour. Files Cboe
-/// does not have (403/404) are retried hourly; any other failed request (another
-/// HTTP error, a network error, an unreadable file) after session_interval.
+/// does not have or refuses (404/403) are retried hourly, or later when Retry-After
+/// says so; a 429 waits as RefusalBackoff does, from session_interval; any other failed
+/// request (another HTTP error, a network error, an unreadable file) session_interval.
 class CboeChartHistory {
  public:
   using Sink = std::function<void(const std::string& underlying, CboeChart chart,
@@ -135,6 +137,7 @@ class CboeChartHistory {
   Sink sink_;
   Options options_;
   std::map<std::pair<std::string, CboeChart>, md::Timestamp> due_;
+  std::map<std::pair<std::string, CboeChart>, RefusalBackoff> throttled_;
   std::thread thread_;
   std::atomic<bool> stopping_{false};
   std::mutex wake_mutex_;
@@ -145,6 +148,11 @@ class CboeChartHistory {
 
 /// Cboe's free delayed option quotes. No account or key needed; the data runs
 /// 15 minutes behind the market and includes Cboe's own IV and Greeks.
+///
+/// Cboe can refuse a client. The CDN file and the quote page of an underlying are each
+/// left alone for longer after every refusal in a row (RefusalBackoff, from
+/// poll_interval and page_interval), as is a page without a chain; polls in between
+/// send nothing and report the same error, which says that Cboe refuses the requests.
 class CboeDelayedProvider final : public PollingProvider {
  public:
   struct Options {
@@ -196,6 +204,9 @@ class CboeDelayedProvider final : public PollingProvider {
   std::map<std::string, md::Timestamp> page_fetched_;
   /// Per underlying, the time of the last chain published; an older one never follows.
   std::map<std::string, md::Timestamp> published_;
+  /// Per underlying, how long a source that refused a request is left alone; a page
+  /// without a chain counts as one.
+  std::map<std::string, RefusalBackoff> file_wait_, page_wait_;
   /// Per underlying, why the last quote page read gave no chain; empty once one does.
   std::map<std::string, std::string> page_error_;
   /// The last official close published per underlying, by date.
@@ -213,7 +224,7 @@ inline constexpr std::string_view kCboeHolidaysUrl = "https://www.cboe.com/us/op
 [[nodiscard]] std::vector<md::ScheduledDay> parse_cboe_holidays(std::string_view csv);
 
 /// Fetches Cboe's holiday schedule when started and daily after (hourly while it
-/// fails), and passes `sink` every day it has seen, the latest listing of a date
+/// fails, or later when a refusal's Retry-After says so), and passes `sink` every day it has seen, the latest listing of a date
 /// winning: openportd hands them to md::set_scheduled_days, so a closure Cboe
 /// announces takes effect without a new build.
 class CboeHolidaySchedule {
@@ -291,8 +302,9 @@ inline constexpr std::int64_t kCboeSoqLookbackDays = 14;
 /// Fetches the special opening quotations of the AM-settled underlyings it is given:
 /// their daily history when started and every `interval` (Cboe's CDN caches it for 15
 /// minutes), so a date's row is found soon after Cboe publishes it and a restart still
-/// finds the values of the last `lookback_days`. `sink` receives every value it holds
-/// each time one is new or changed.
+/// finds the values of the last `lookback_days`. An index whose history Cboe refuses
+/// (403 or 429) waits as RefusalBackoff does, from `retry`. `sink` receives every value
+/// it holds each time one is new or changed.
 class CboeSettlementQuotations {
  public:
   using Sink = std::function<void(std::vector<SettlementQuotation>)>;
@@ -326,6 +338,7 @@ class CboeSettlementQuotations {
   Sink sink_;
   Options options_;
   md::Timestamp due_ = 0;
+  std::map<std::string_view, RefusalBackoff> refused_;  ///< by index
   std::map<std::pair<std::string, md::Date>, SettlementQuotation> known_;
   std::thread thread_;
   std::atomic<bool> stopping_{false};

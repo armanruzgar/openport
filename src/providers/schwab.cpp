@@ -35,7 +35,7 @@ std::chrono::seconds retry_after(const net::HttpResponse& response) {
   return std::chrono::seconds(error == std::errc{} && end == value.data() + value.size() ? seconds : 0);
 }
 
-void add_options(const Json& map, std::string_view underlying, bool call, std::vector<SchwabOption>& out) {
+void add_options(const Json& map, std::string_view underlying, bool call, SchwabChain& out) {
   if (map.is_null()) return;
   if (!map.is_object()) throw std::runtime_error("Schwab: invalid expiration map");
   for (const auto& [expiry_key, strikes] : map.items()) {
@@ -68,8 +68,11 @@ void add_options(const Json& map, std::string_view underlying, bool call, std::v
         option.ask = std::max(0.0, number(documented(item, "askPrice", "ask"), 0));
         option.bid_size = std::max(0.0, number(field(item, "bidSize"), 0));
         option.ask_size = std::max(0.0, number(field(item, "askSize"), 0));
-        if ((option.bid > 0 || option.ask > 0) && option.ts == 0)
-          throw std::runtime_error("Schwab: quote timestamp missing or units unconfirmed");
+        // A price without a time is unusable, and no reason to refuse the rest.
+        if ((option.bid > 0 || option.ask > 0) && option.ts == 0) {
+          ++out.untimed;
+          continue;
+        }
         option.open_interest = number(field(item, "openInterest"), -1);
         option.volume = number(field(item, "totalVolume"), -1);
         // Delta and gamma are price derivatives. The scaling of volatility (a
@@ -78,7 +81,7 @@ void add_options(const Json& map, std::string_view underlying, bool call, std::v
         const double gamma = greek(field(item, "gamma"));
         if (std::isfinite(delta) || std::isfinite(gamma))
           option.greeks = md::VendorGreeks{0, 0, missing, delta, gamma, missing, missing, missing};
-        out.push_back(std::move(option));
+        out.options.push_back(std::move(option));
       }
     }
   }
@@ -96,8 +99,11 @@ SchwabChain parse_schwab_chain(std::string_view json, std::string_view underlyin
     throw std::runtime_error("Schwab: chain underlying mismatch");
   SchwabChain chain;
   chain.underlying.symbol = std::string(underlying);
-  add_options(field(doc, "callExpDateMap"), underlying, true, chain.options);
-  add_options(field(doc, "putExpDateMap"), underlying, false, chain.options);
+  add_options(field(doc, "callExpDateMap"), underlying, true, chain);
+  add_options(field(doc, "putExpDateMap"), underlying, false, chain);
+  if (chain.untimed > 0 && std::none_of(chain.options.begin(), chain.options.end(),
+                                        [](const auto& option) { return option.bid > 0 || option.ask > 0; }))
+    throw std::runtime_error("Schwab: quote timestamp missing or units unconfirmed");
   if (const auto& delayed = field(doc, "isDelayed"); delayed.is_boolean()) chain.delayed = delayed.get<bool>();
   chain.underlying_price = std::max(0.0, number(field(doc, "underlyingPrice"), 0));
   const auto& quote = field(doc, "underlying");
@@ -132,12 +138,21 @@ SchwabApi::SchwabApi(Credentials credentials) : credentials_(std::move(credentia
 
 void SchwabApi::refresh(net::HttpClient& http, md::Timestamp now, const std::atomic<bool>* cancel) {
   if (!access_token_.empty() && now < refresh_at_) return;
+  if (login_.waiting(now)) throw std::runtime_error(login_error_);
   auto sent = headers();
   sent.emplace_back("Authorization", "Basic " + base64(credentials_.client_id + ":" + credentials_.client_secret));
   sent.emplace_back("Content-Type", "application/x-www-form-urlencoded");
   const auto body = "grant_type=refresh_token&refresh_token=" + form_value(credentials_.refresh_token);
   // The sole POST is the OAuth refresh. Never follow redirects with this body.
   const auto result = http.post(std::string(kOrigin) + "/v1/oauth/token", body, sent, std::chrono::seconds(15), cancel);
+  if (result.status == 400 || result.status == 401) {
+    // Only a new token, set at a restart, mends this: every poll posted the old one again.
+    login_error_ = "Schwab: login refused (OAuth HTTP " + std::to_string(result.status) +
+                   "). The refresh token has probably expired (they last seven days): create a new one with Schwab's "
+                   "tools, set SCHWAB_REFRESH_TOKEN and restart";
+    login_.refused(now, std::chrono::minutes(5), result.status);
+    throw std::runtime_error(login_error_);
+  }
   if (result.status != 200) throw std::runtime_error("Schwab: OAuth HTTP " + std::to_string(result.status));
   const auto doc = parse(result.body);
   auto token = str(field(doc, "access_token"));
@@ -146,6 +161,7 @@ void SchwabApi::refresh(net::HttpClient& http, md::Timestamp now, const std::ato
   if (token.empty() || (!type.empty() && type != "Bearer" && type != "bearer") || lifetime < 1 || lifetime > 86400)
     throw std::runtime_error("Schwab: invalid OAuth token response");
   access_token_ = std::move(token);
+  login_.succeeded();
   // Schwab may rotate the refresh token; keep the newest one in memory only.
   if (auto rotated = str(field(doc, "refresh_token")); !rotated.empty()) credentials_.refresh_token = std::move(rotated);
   refresh_at_ = now + static_cast<md::Timestamp>((lifetime - std::min(60.0, lifetime / 10)) * 1e9);
@@ -268,12 +284,11 @@ std::string SchwabProvider::poll(net::HttpClient& http, const std::string& under
   }
   publisher_.finish(underlying, seen, market_time, sink);
   budget_.succeeded();
-  if (!chain.delayed) {
-    state_ = md::FeedState::Stale;
-    return "Schwab: chain did not state whether it is delayed; timing unconfirmed";
-  }
-  state_ = *chain.delayed ? md::FeedState::Delayed : md::FeedState::Live;
-  return *chain.delayed ? "Schwab: delayed chain snapshot" : "Schwab: real-time chain snapshot";
+  state_ = !chain.delayed ? md::FeedState::Stale : *chain.delayed ? md::FeedState::Delayed : md::FeedState::Live;
+  std::string message = !chain.delayed ? "Schwab: chain did not state whether it is delayed; timing unconfirmed"
+                        : *chain.delayed ? "Schwab: delayed chain snapshot" : "Schwab: real-time chain snapshot";
+  if (chain.untimed > 0) message += "; left out " + std::to_string(chain.untimed) + " priced options without a quote time";
+  return message;
 }
 
 }  // namespace openport::providers

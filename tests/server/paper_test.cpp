@@ -141,6 +141,47 @@ struct RemovedAfterStop {
   }
 };
 
+// A feed that never delivers leaves the account without a market time. No answer may
+// date anything from it: the terminal showed a day in 1970 and "started Wed, Dec 31, 1969".
+TEST_F(PaperEngine, NothingIsDatedBeforeTheFirstData) {
+  provider.sink->publish(md::ProviderStatus{md::now(), md::FeedState::Error, "cboe SPX: HTTP 403", "SPX"});
+  engine->synchronize().get();
+  // An attempt that ended before any data has no times either.
+  const auto reset = write(*engine, "POST", "/api/account/reset", {{"plan", "intraday-25k"}, {"reason", "start over"}});
+  ASSERT_EQ(reset.status, 200) << reset.body;
+  for (const std::string path : {
+           "/api/status", "/api/underlyings", "/api/underlyings/SPX", "/api/underlyings/SPX/candles", "/api/account",
+           "/api/account/equity", "/api/account/pass-odds", "/api/accounts", "/api/account-groups", "/api/portfolio",
+           "/api/orders", "/api/stocks/orders", "/api/fills", "/api/fills.csv", "/api/fills/quality", "/api/trades",
+           "/api/trades.csv", "/api/settlements", "/api/alerts", "/api/plans", "/api/risk", "/api/risk/scenarios",
+           "/api/risk/history", "/api/risk/hedges", "/api/risk/profile?underlying=SPX", "/api/playbooks", "/api/volatility/scanner",
+           "/api/calendar/events", "/api/earnings", "/api/notifications/history"}) {
+    const auto response = server::handle_api({"GET", path}, *engine);
+    EXPECT_LT(response.status, 600) << path;
+    for (const auto* epoch : {"1970-", "1969-"}) {
+      const auto at = response.body.find(epoch);
+      EXPECT_EQ(at, std::string::npos) << path << " -> " << response.body.substr(at < 80 ? 0 : at - 80, 120);
+    }
+  }
+  EXPECT_EQ(server::tick_message(*engine).find("1970-01-01"), std::string::npos);
+  EXPECT_EQ(reset.body.find("1970-01-01"), std::string::npos) << reset.body;
+  auto account = read(*engine, "/api/account");
+  EXPECT_TRUE(account["time"].is_null());
+  for (const auto* field : {"started", "day", "cycle_started"}) EXPECT_TRUE(account["evaluation"][field].is_null()) << field;
+  ASSERT_EQ(account["attempts"].size(), 1U);
+  EXPECT_TRUE(account["attempts"][0]["started"].is_null());
+  EXPECT_TRUE(account["attempts"][0]["ended"].is_null());
+  for (const auto* path : {"/api/portfolio", "/api/risk", "/api/risk/scenarios", "/api/risk/history"})
+    EXPECT_TRUE(read(*engine, path)["time"].is_null()) << path;
+  // The first data dates the account.
+  seed();
+  account = read(*engine, "/api/account");
+  EXPECT_EQ(account["time"].get<std::string>(), md::format_timestamp(market.time));
+  EXPECT_EQ(account["evaluation"]["started"].get<std::string>(), md::format_timestamp(market.time));
+  EXPECT_EQ(account["evaluation"]["cycle_started"].get<std::string>(), md::format_timestamp(market.time));
+  EXPECT_EQ(account["evaluation"]["day"].get<std::string>(), md::format_date(md::trading_date(market.time)));
+}
+
 TEST_F(PaperEngine, TwoStepProgressionAndProgramCosts) {
   seed();
   const auto capture = [&](const server::ApiResponse& response) {

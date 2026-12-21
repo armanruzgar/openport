@@ -475,7 +475,7 @@ json historical_risk_json(const TradingView& view, const MetricsSource& source) 
   const auto history = historical_closes(source, held, s.time);
   const auto risk = s.valuation_complete ? historical_risk(ledger, view.valuations, history,
       s.time, view.config.limits.max_valuation_age, prices) : HistoricalRisk{};
-  return {{"account_version", std::to_string(s.account_version)}, {"time", md::format_timestamp(s.time)},
+  return {{"account_version", std::to_string(s.account_version)}, {"time", time_or_null(s.time)},
     {"stress", stress}, {"sticky_strike", tail_risk_json(risk.sticky_strike)}, {"atm_vol_change", tail_risk_json(risk.atm_vol_change)},
     {"model", "Derived 1-day historical simulation, up to 252 completed closes per factor; at least 20 paired returns for 95% and 100 for 99%. Black-76 sticky strike with one calendar day of decay; ATM variant adds observed 30d ATM IV changes uniformly by tenor. Empirical inverse-CDF VaR and fractional upper-tail ES in dollars, floored at zero. No liquidity, path or settlement simulation. Stress margin is the held-book requirement after the instantaneous shock, excluding working orders."}};
 }
@@ -650,7 +650,7 @@ ApiResponse risk_profile_response(const std::map<std::string, std::string>& quer
       if (!variance || !(spot > 0)) return nullptr;
       return {{"low", number(spot * std::exp(-k * std::sqrt(*variance)))}, {"high", number(spot * std::exp(k * std::sqrt(*variance)))}};
     };
-    horizons.push_back({{"until", md::format_timestamp(target)}, {"sigma", variance ? number(std::sqrt(*variance)) : json(nullptr)},
+    horizons.push_back({{"until", s.time > 0 ? json(md::format_timestamp(target)) : json(nullptr)}, {"sigma", variance ? number(std::sqrt(*variance)) : json(nullptr)},
                         {"one_sd", cone(1)}, {"two_sd", cone(2)}});
   }
   // With legs, the profile is the held book in scope (none with held=false) and the
@@ -746,7 +746,7 @@ ApiResponse risk_profile_response(const std::map<std::string, std::string>& quer
       slices.push_back({{"days", config.days[day]}, {"spot_percent", config.percent}, {"vol_points", vols},
                         {"pnl", pnl}, {"clamped", clamped}, {"complete", complete}});
     }
-    return ApiResponse{200, json{{"account_version", std::to_string(s.account_version)}, {"time", md::format_timestamp(s.time)},
+    return ApiResponse{200, json{{"account_version", std::to_string(s.account_version)}, {"time", time_or_null(s.time)},
         {"mode", beta_weighted ? "beta" : "parallel"}, {"benchmark", reference}, {"betas", betas},
         {"term_scaled", term_scaled}, {"slices", slices}, {"complete", complete},
         {"dynamics", to_string(dynamics)}, {"surface_fallback", columns.empty() ? json::array() : json(columns.front().surface_fallback)},
@@ -776,12 +776,12 @@ ApiResponse risk_profile_response(const std::map<std::string, std::string>& quer
     const auto& curve = profile.curves[i];
     json pnl = json::array();
     for (const double value : curve.pnl) pnl.push_back(profile.complete ? number(value) : json(nullptr));
-    curves.push_back({{"days", curve.days}, {"label", nullable(labels[i])}, {"time", md::format_timestamp(curve.time)},
+    curves.push_back({{"days", curve.days}, {"label", nullable(labels[i])}, {"time", s.time > 0 ? json(md::format_timestamp(curve.time)) : json(nullptr)},
                       {"pnl", pnl}, {"clamped", curve.clamped}, {"horizon", horizons[i]},
                       {"down", level_json(curve.down, spot)}, {"up", level_json(curve.up, spot)},
                       {"soft_down", level_json(curve.soft_down, spot)}, {"soft_up", level_json(curve.soft_up, spot)}});
   }
-  return ApiResponse{200, json{{"account_version", std::to_string(s.account_version)}, {"time", md::format_timestamp(s.time)},
+  return ApiResponse{200, json{{"account_version", std::to_string(s.account_version)}, {"time", time_or_null(s.time)},
       {"underlying", nullable(underlying)}, {"benchmark", underlying.empty() ? json(benchmark) : json(nullptr)},
       {"reference", reference}, {"spot", spot > 0 ? number(spot) : json(nullptr)}, {"vol_points", vol_points},
       {"equity", s.equity.str()}, {"room", money(profile.room)}, {"soft_room", money(profile.soft_room)},
@@ -1040,7 +1040,7 @@ ApiResponse hedge_response(const std::map<std::string, std::string>& query, cons
   });
   json hedges = json::array();
   for (auto& item : ranked) hedges.push_back(std::move(item.body));
-  return ApiResponse{200, json{{"account_version", std::to_string(s.account_version)}, {"time", md::format_timestamp(s.time)},
+  return ApiResponse{200, json{{"account_version", std::to_string(s.account_version)}, {"time", time_or_null(s.time)},
       {"scope", scope}, {"target", target}, {"utilisation", share},
       {"current", {{"dollar_delta_low", number(book.delta_low)}, {"dollar_delta_high", number(book.delta_high)},
                    {"vega_low", number(book.vega_low)}, {"vega_high", number(book.vega_high)}, {"worst_cell", worst(book.cells)},

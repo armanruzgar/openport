@@ -511,7 +511,17 @@ RunVerification verify_run(const std::filesystem::path& journal,
       const auto& operation = inputs[index];
       if (operation.at("kind") == "boundary") {
         auto batch = batches->next();
-        if (!batch || batch->events.size() != operation.at("events").get<std::size_t>() ||
+        const auto events = operation.at("events").get<std::size_t>();
+        // A backtest day's first batch opens with the batches its file holds from before the
+        // date (DayBatches in backtest.cpp).
+        while (batch && batch->events.size() < events) {
+          auto following = batches->next();
+          if (!following) break;
+          following->events.insert(following->events.begin(), std::make_move_iterator(batch->events.begin()),
+                                   std::make_move_iterator(batch->events.end()));
+          batch = std::move(following);
+        }
+        if (!batch || batch->events.size() != events ||
             batch->received != operation.at("driver_time").get<md::Timestamp>())
           throw std::runtime_error("Input boundary differs at operation " + std::to_string(index));
         desk.replay_batch(batch->events, batch->received, batch->time);
