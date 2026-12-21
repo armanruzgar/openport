@@ -23,8 +23,10 @@ struct RealizedWindow {
   RealizedEstimate yang_zhang;
 };
 /// N returns need N+1 bars; OHLC estimators use the last N bars. Decimal log
-/// returns, unbiased demeaned close/overnight/open-close variances, 252 sessions.
-[[nodiscard]] RealizedWindow realized_window(std::span<const md::Bar> bars, int sessions);
+/// returns, unbiased demeaned close/overnight/open-close variances, 252 sessions. A
+/// return that looks like an undeclared split (md::suspected_split) leaves the estimates
+/// that use it empty, with reason "suspected_split"; `check_splits` false takes it as it is (a cash index).
+[[nodiscard]] RealizedWindow realized_window(std::span<const md::Bar> bars, int sessions, bool check_splits = true);
 [[nodiscard]] double percentile(std::span<const double> values, double probability);
 
 struct VolCone {
@@ -35,7 +37,8 @@ struct VolCone {
   double current = kNaN;
   double current_percentile = kNaN;
 };
-[[nodiscard]] VolCone vol_cone(std::span<const md::Bar> bars, int sessions);
+/// Rolling close-to-close estimates; a window over a missing session or a suspected split is left out.
+[[nodiscard]] VolCone vol_cone(std::span<const md::Bar> bars, int sessions, bool check_splits = true);
 
 struct IntradayRealized {
   md::Date date;
@@ -60,5 +63,5 @@ struct RealizedMetrics {
 /// Excludes future/unfinished sessions and respects the md regular-session calendar.
 [[nodiscard]] RealizedMetrics realized_metrics(std::span<const md::Bar> days,
                                                std::span<const md::Bar> minutes,
-                                               md::Timestamp as_of);
+                                               md::Timestamp as_of, bool check_splits = true);
 }  // namespace openport::analytics

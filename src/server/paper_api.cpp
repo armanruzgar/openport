@@ -406,11 +406,14 @@ std::map<std::string, std::vector<HistoricalClose>> historical_closes(const Metr
     if (const auto* series = source.series())
       for (const auto& row : series->rows(symbol, 0, now, true))
         if (std::isfinite(row.values[8]) && row.values[8] > 0) iv[md::new_york_time(row.time).date] = row.values[8] / 100;
-    if (const auto* candles = source.candles())
-      for (const auto& row : candles->daily_history(symbol)) {
-        const auto date = md::new_york_time(row.start).date;
-        history[symbol].push_back({date, row.close, iv.contains(date) ? std::optional(iv.at(date)) : std::nullopt});
+    if (const auto* candles = source.candles()) {
+      const auto rows = candles->daily_history(symbol);
+      for (std::size_t i = 0; i < rows.size(); ++i) {
+        const auto date = md::new_york_time(rows[i].start).date;
+        history[symbol].push_back({date, rows[i].close, iv.contains(date) ? std::optional(iv.at(date)) : std::nullopt,
+                                   i > 0 && !md::is_index_underlying(symbol) && md::suspected_split(rows[i - 1], rows[i])});
       }
+    }
   }
   return history;
 }
@@ -424,10 +427,11 @@ BetaEstimate profile_beta(const MetricsSource& source, const std::string& underl
   if (same_index(underlying, reference)) { beta.beta = 1; beta.source = "index"; return beta; }
   const auto* candles = source.candles();
   if (!candles) return beta;
-  beta = estimate_beta(candles->daily_history(underlying), candles->daily_history(reference), 252);
+  const bool splits = !md::is_index_underlying(underlying);
+  beta = estimate_beta(candles->daily_history(underlying), candles->daily_history(reference), 252, 0, splits);
   if (!beta.source.empty() && beta.observations >= 20) { beta.source = "daily"; return beta; }
   beta = estimate_beta(candles->bars(underlying, BarInterval::FiveMinutes, 2000),
-                       candles->bars(reference, BarInterval::FiveMinutes, 2000), 2000, 5 * md::kNanosPerMinute);
+                       candles->bars(reference, BarInterval::FiveMinutes, 2000), 2000, 5 * md::kNanosPerMinute, splits);
   if (!beta.source.empty() && beta.observations >= 30) { beta.source = "intraday"; return beta; }
   return BetaEstimate{0, beta.correlation, beta.observations, ""};
 }
@@ -1133,8 +1137,12 @@ ApiResponse rules_compare(const ApiRequest& request, const MetricsSource& source
   if (!view || !view->snapshot) return api_error(503, "TRADING_UNAVAILABLE", "Paper trading is disabled or unavailable");
   const auto& s = *view->snapshot;
   const auto& e = s.evaluation;
-  if (current) sets.insert(sets.begin(), {view->config.rules.plan.empty() ? "Current rules" : view->config.rules.plan,
-      preset_id(e.starting_balance, view->config.rules), e.starting_balance, view->config.rules});
+  // The account's own rules as they were bought: the replay grows the size again.
+  if (current) {
+    const auto size = e.size_scaling ? e.size_scaling->original : e.starting_balance;
+    const auto rules = original_program_rules(view->config.rules, e.starting_balance, e.size_scaling);
+    sets.insert(sets.begin(), {rules.plan.empty() ? "Current rules" : rules.plan, preset_id(size, rules), size, rules});
+  }
   if (sets.empty() || sets.size() > 8) return api_error(400, "INVALID_REQUEST", "Compare one to eight rule sets");
   // The attempt's closed whole trades, for the trade objectives from when each
   // closed, and its closed round trips, which microscalping reads one by one as the
@@ -1174,6 +1182,10 @@ ApiResponse rules_compare(const ApiRequest& request, const MetricsSource& source
   for (const auto& fill : s.stock_fills)
     if (fill.source == StockSource::Trade && from_attempt(e.first_stock_fill, e.started, fill.id, fill.time))
       activity.executions.push_back(fill.time);
+  // Deposits and withdrawals move the account's capital, not its P&L.
+  for (const auto& flow : s.cash_flows)
+    if (flow.attempt == e.attempt && (flow.kind == "deposit" || flow.kind == "withdrawal"))
+      activity.transfers.push_back({flow.day, flow.amount});
   const auto inputs = plan_inputs(s);
   json days = json::array();
   for (const auto& day : e.days) days.push_back(md::format_date(day.day));

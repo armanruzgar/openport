@@ -57,8 +57,10 @@ double bs2002_call(double s, double k, double t, double r, double b, double v) n
   // and the trigger I falls to or below its floor B0 (below the strike when B0 = K):
   // spots that should be held price at intrinsic, and the premium reads as zero. The
   // flat boundary does not apply there; NaN hands the contract to the lattice.
-  // (I1 uses t1 < T, so it stays above B0 whenever I2 does.)
-  if (!(b * t + 2 * v * std::sqrt(t) > 0)) return kNaN;
+  // (I1 uses t1 < T, so it stays above B0 whenever I2 does.) A trigger only just off
+  // its floor still gives up most of the premium: with less than a fifth of 2σ√T left
+  // the closed form is up to 5% (at the floor, 100%) short, more than the 31-step tree.
+  if (!(b * t + 2 * v * std::sqrt(t) > 0.4 * v * std::sqrt(t))) return kNaN;
   const double v2 = v * v;
   const double t1 = 0.5 * (std::sqrt(5.0) - 1) * t;
   const double beta = (0.5 - b / v2) + std::sqrt((b / v2 - 0.5) * (b / v2 - 0.5) + 2 * r / v2);

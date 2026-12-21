@@ -4790,6 +4790,50 @@ TEST(PaperBreach, ImpliedVarianceToTheCloseSharesTheFrontExpiryInTradingTime) {
   EXPECT_FALSE(implied_variance_to_close(metrics));
 }
 
+// An AM settlement prices one more night after today's close, which counts as a session,
+// and nothing of a session that opens on it.
+TEST(PaperBreach, ImpliedVarianceToTheCloseGivesAnAmSettlementItsNight) {
+  using openport::server::implied_variance_to_close;
+  analytics::UnderlyingMetrics metrics;
+  metrics.spot = 100;
+  const auto slice_at = [&](md::Timestamp expiry, double iv) {
+    analytics::SliceMetrics slice;
+    slice.expiry_time = expiry;
+    slice.years = md::years_between(metrics.as_of, expiry);
+    slice.atm_iv = iv;
+    analytics::StrikeMetrics strike;
+    strike.strike = 100;
+    strike.iv = iv;
+    slice.strikes.push_back(strike);
+    return slice;
+  };
+  // Five minutes before Tuesday's close, a VIX expiry settles on Wednesday's open: today
+  // is 5 of 390 minutes of one session, and the night is another.
+  metrics.as_of = md::new_york_to_utc({2026, 9, 22}, 15, 55);
+  metrics.slices = {slice_at(md::new_york_to_utc({2026, 9, 23}, 9, 30), 0.9)};
+  const double total = 0.81 * metrics.slices[0].years, today = 5.0 / 390;
+  EXPECT_NEAR(*implied_variance_to_close(metrics), total * today / (today + 1), 1e-15);
+  // Replay drivers 1-13 gave today's five minutes the whole night.
+  EXPECT_NEAR(*implied_variance_to_close(metrics, false), total, 1e-15);
+  // Thursday evening, with an AM and a PM series both expiring on Friday: Friday's
+  // session is the PM one's.
+  metrics.as_of = md::new_york_to_utc({2026, 9, 17}, 20, 30);
+  const auto am = slice_at(md::new_york_to_utc({2026, 9, 18}, 9, 30), 0.3);
+  const auto pm = slice_at(md::new_york_to_utc({2026, 9, 18}, 16, 0), 0.2);
+  for (const auto& slices : {std::vector{am, pm}, std::vector{pm, am}}) {
+    metrics.slices = slices;
+    ASSERT_TRUE(implied_variance_to_close(metrics));
+    EXPECT_NEAR(*implied_variance_to_close(metrics), 0.04 * pm.years, 1e-15);
+    EXPECT_FALSE(implied_variance_to_close(metrics, false));
+  }
+  // The AM series alone says nothing of it, and a later expiry shares its own out.
+  metrics.slices = {am};
+  EXPECT_FALSE(implied_variance_to_close(metrics));
+  const auto monday = slice_at(md::new_york_to_utc({2026, 9, 21}, 16, 0), 0.2);
+  metrics.slices = {am, monday};
+  EXPECT_NEAR(*implied_variance_to_close(metrics), 0.04 * monday.years / 2, 1e-15);
+}
+
 TEST(PaperBreach, ImpliedVarianceToClosePrefersAtmIvAndFallsBackToNearestStrike) {
   analytics::UnderlyingMetrics metrics;
   metrics.spot = 100;
@@ -4920,6 +4964,14 @@ TEST(PaperBeta, BetaIsTheCovarianceOverTheBenchmarksVarianceOfPairedReturns) {
   EXPECT_TRUE(extreme.source.empty());
   EXPECT_EQ(extreme.beta, 0);
   EXPECT_EQ(extreme.observations, 39U);
+  // A 2:1 split no one declared is no return: beta stays 2, one pair short.
+  auto split = asset;
+  for (std::size_t i = 20; i < split.size(); ++i)
+    for (auto* value : {&split[i].open, &split[i].high, &split[i].low, &split[i].close}) *value /= 2;
+  const auto spanned = server::estimate_beta(split, benchmark, 252);
+  EXPECT_NEAR(spanned.beta, 2, 1e-9);
+  EXPECT_EQ(spanned.observations, 36U);
+  EXPECT_EQ(server::estimate_beta(split, benchmark, 252, 0, false).observations, 37U);  // an index's own move
   EXPECT_TRUE(server::same_index("SPY", "SPX"));
   EXPECT_TRUE(server::same_index("QQQ", "NDX"));
   EXPECT_FALSE(server::same_index("QQQ", "SPY"));
@@ -6426,6 +6478,41 @@ TEST_F(PaperEngine, RulesCompareReplaysTheAttemptAgainstPresetsAndCustomRules) {
   json many = json::array();
   for (int i = 0; i < 8; ++i) many.push_back("eod-50k");
   expect_error(write(*engine, "POST", "/api/account/rules-compare", {{"plans", many}}), 400, "INVALID_REQUEST");
+}
+
+TEST_F(PaperEngine, RulesCompareReadsADepositAndAWithdrawalAsCapital) {
+  seed();
+  // Two round trips on two days, then transfers in the practice account.
+  for (int day : {22, 23}) {
+    market.time = md::new_york_to_utc({2026, 9, day}, 10, 0);
+    quote();
+    ASSERT_EQ(write(*engine, "POST", "/api/orders", order(market, "open-" + std::to_string(day), "4.20")).status, 201);
+    market.next();
+    quote("4.40", "4.60");
+    auto close = order(market, "close-" + std::to_string(day), "4.40");
+    close["side"] = "sell";
+    ASSERT_EQ(write(*engine, "POST", "/api/orders", close).status, 201);
+  }
+  auto rules = read(*engine, "/api/account")["rules"];
+  rules.update({{"plan", "Trailing"}, {"max_drawdown", "3000"}, {"profit_target", "6000"}});
+  const auto compared = [&] {
+    const auto response = write(*engine, "POST", "/api/account/rules-compare",
+        {{"rules", {{{"name", "Trailing"}, {"initial_cash", "100000"}, {"rules", rules}}}}});
+    EXPECT_EQ(response.status, 200) << response.body;
+    return json::parse(response.body)["sets"];
+  };
+  const auto before = compared();
+  ASSERT_EQ(before[1]["status"], "active");
+  ASSERT_EQ(before[1]["days"].size(), 2U);
+  int number = 0;
+  for (const auto* amount : {"25000", "-50000"}) {
+    const auto moved = write(*engine, "POST", "/api/account/cash-flows", {{"client_id", "move-" + std::to_string(++number)}, {"amount", amount}});
+    ASSERT_LT(moved.status, 300) << moved.body;
+    const auto after = compared();
+    EXPECT_EQ(after[1]["status"], "active") << after[1]["message"];
+    EXPECT_EQ(after[1]["days"], before[1]["days"]);
+    EXPECT_EQ(after[1]["closest_floor"], before[1]["closest_floor"]);
+  }
 }
 
 TEST_F(PaperEngine, RulesCompareRunsTheInactivityWindowFromTheTradersOwnFills) {

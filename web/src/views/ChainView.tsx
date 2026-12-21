@@ -12,10 +12,10 @@ import { useChainPrefs } from "../lib/chain-prefs"
 import { NotUpdating } from "../components/NotUpdating"
 import { CoverageBadge, Empty, Panel, Segmented, Stat } from "../components/ui"
 import { expiryCoverage } from "../lib/coverage"
-import { count, days, fixed, isNum, money, pct, price, vol } from "../lib/format"
+import { count, days, fixed, isNum, money, price, vol } from "../lib/format"
 import { matchingPayload } from "../lib/payload"
 import { marketDataError } from "../lib/errors"
-import { americanApproximation, rateSourceHint } from "../lib/model"
+import { americanApproximation, rateSourceHint, rateText } from "../lib/model"
 import { OrderTicket, type TicketSelection } from "../components/OrderTicket"
 import { PriceChart } from "../components/PriceChart"
 import { StrategyTicket } from "../components/StrategyTicket"
@@ -174,7 +174,7 @@ export function ChainView({ symbol, expiry, onExpiry }: { symbol: string; expiry
           <Stat label="Forward" value={price(e.forward)} hint="Implied from put-call parity across near-the-money strikes" />
           <Stat
             label="Rate"
-            value={`${pct(e.rate, 2)}${e.rate_fitted ? "" : "*"}`}
+            value={rateText(e)}
             hint={rateSourceHint(e)}
           />
           <Stat label="ATM vol" value={vol(e.atm_iv)} hint="Smile interpolated at the forward, in vol points" />

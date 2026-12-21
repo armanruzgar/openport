@@ -111,6 +111,7 @@ MarginPolicy allocation_policy(const State& s) {
   auto policy = margin_policy(s.config.rules);
   policy.exact = s.exact_margin;
   policy.revised_budget = s.revised_margin_budget;
+  policy.index_rate = s.revised_closes;
   policy.cache = s.margin_cache.get();
   return policy;
 }
@@ -626,6 +627,7 @@ TradingSnapshot snapshot_of(const State& s) {
   const DeliverablesScope adjusted(&s.deliverables);
   auto m = measure(s);
   TradingSnapshot out;
+  out.revised_closes = s.revised_closes;
   out.account_version = s.version;
   out.time = s.time;
   out.account = s.ledger.account();

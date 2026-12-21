@@ -16,7 +16,11 @@
   rejection so one bad quote cannot move it. No dividend or borrow assumptions are
   needed. Expiries under 30 days borrow the median rate of the longer ones: over a few
   days the discount factor is within a basis point of 1, so bid/ask noise swamps the
-  slope.
+  slope. Beyond that the slope is still the weaker number: twelve strikes five points
+  apart leave a month-out index rate uncertain by about half a point or more, while the
+  forward they imply is good to a fraction of a basis point. The API gives each fitted
+  rate's standard error (`rate_stderr`, from the fit's residuals), and the terminal marks
+  the rate ≈ with ± that error from 0.05 points up.
 - **Implied volatility** is Black-76 on that forward: Newton's method in log-price space
   from a Corrado-Miller initial guess, with a bisection safeguard. About 0.4 µs and 5.4
   iterations per option. Each strike's smile IV comes from its out-of-the-money side,

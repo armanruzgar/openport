@@ -116,6 +116,9 @@ json expiry_json(const UnderlyingMetrics& m, const SliceMetrics& slice) {
       {"discount", sig(slice.forward.discount, 9)},
       {"rate", sig(rate, 4)},
       {"rate_fitted", slice.forward.fitted_discount},
+      // D = exp(-rT), so a discount's error is D T times the rate's.
+      {"rate_stderr", slice.forward.fitted_discount ? sig(slice.forward.discount_error / (slice.forward.discount * slice.years), 3)
+                                                    : json(nullptr)},
       {"rate_source", slice.rate_source},
       {"rate_curve_symbol",
        slice.rate_curve_symbol.empty() ? json(nullptr) : json(slice.rate_curve_symbol)},
@@ -721,7 +724,7 @@ json volatility_json(const std::shared_ptr<const UnderlyingMetrics>& metrics, co
     if (found == cache->realized.end()) {
       const auto days = store ? store->daily_history(m.symbol) : std::vector<md::Bar>{};
       const auto minutes = store ? store->bars(m.symbol, BarInterval::Minute, 20000) : std::vector<md::Bar>{};
-      found = cache->realized.emplace(store, analytics::realized_metrics(days, minutes, m.as_of)).first;
+      found = cache->realized.emplace(store, analytics::realized_metrics(days, minutes, m.as_of, !md::is_index_underlying(m.symbol))).first;
     }
     r = found->second;
   }

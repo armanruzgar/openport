@@ -165,6 +165,12 @@ struct Evaluation {
 [[nodiscard]] Money size_scaling_profit(const Evaluation& evaluation, Money balance);
 [[nodiscard]] Money size_scaling_required(const Evaluation& evaluation, const SizeScaling& rule);
 [[nodiscard]] Money size_scaling_increase(const Evaluation& evaluation, const SizeScaling& rule);
+/// Counts one finished day toward the size review and, when its last day closes on
+/// `balance` with `payouts` payouts taken so far, credits the growth earned: capital,
+/// peak and floor rise together and the loss amounts scale with the account. The
+/// caller credits the ledger with the amount returned.
+[[nodiscard]] Money review_size(Evaluation& evaluation, AccountRules& rules, md::Date next_day, Money balance,
+                                std::uint64_t payouts);
 
 /// Shared plan arithmetic. Observations check the floor before the target; rollover
 /// ratchets an end-of-day floor from the last fully marked close. The peak follows
@@ -311,8 +317,14 @@ struct ReplayTrade {
   Money pnl;
   Timestamp held = 0;
 };
+/// Capital put into the account (or taken out of it, negative) on a trading day,
+/// which is no part of its P&L.
+struct CapitalFlow {
+  md::Date day;
+  Money amount;
+};
 /// The attempt's trading a rules replay reads beside its recorded days, as the
-/// reducer's trade objectives and inactivity rule read it.
+/// reducer's trade objectives and inactivity rule read it, and its cash transfers.
 struct ReplayActivity {
   /// Closed whole trades, for min_trades, trade consistency and the best-position cap.
   std::vector<ReplayTrade> trades;
@@ -323,6 +335,8 @@ struct ReplayActivity {
   /// When the trader's own executions happened, for the inactivity rule: fills of
   /// their option orders (not the account's rule closes) and their share trades.
   std::vector<Timestamp> executions;
+  /// Deposits and withdrawals of a practice account.
+  std::vector<CapitalFlow> transfers = {};
 };
 /// One recorded day in a rules replay, for one rule set: `outcome` is active,
 /// locked (its daily loss limit locked it), passed or failed (decided that day),
@@ -347,8 +361,10 @@ struct RuleReplay {
 /// Replays one attempt's recorded path against other rules: each finished day
 /// is its open, its recorded low and high in timestamp order, and its close,
 /// then the day in progress (its open, extremes and `now`). Each rule set starts
-/// at its own `starting_balance` and moves by the recorded dollar P&L; the
-/// closed balance moves by each day's realised P&L, at its close. Days count as
+/// at its own `starting_balance` and moves by the recorded dollar P&L, which leaves
+/// out the capital a payout, a transfer or account-size growth moved; the closed
+/// balance moves by each day's realised P&L, at its close. A set with account-size
+/// scaling takes its own reviews and growth. Days count as
 /// trading days with recorded executions or, where the account did not count
 /// them, with realised P&L. From when they closed, the activity's whole trades
 /// count toward the trade objectives and each round trip held under the
@@ -357,7 +373,9 @@ struct RuleReplay {
 /// trading date than the observation: the reducer checks the calendar before a
 /// command executes anything, so an execution cannot save its own day once the
 /// window has run out. Nothing is re-executed, so a rule that would have closed
-/// positions (a lock, the open-loss cap) only ends that day at its level.
+/// positions (a lock, the open-loss cap) only ends that day at its level. A lock
+/// leaves the set flat there, balance and equity alike: later days move both from
+/// it, without the open P&L the account itself carried past the lock.
 [[nodiscard]] RuleReplay replay_rules(const Evaluation& recorded, const PlanInputs& now,
     const ReplayActivity& activity, Money starting_balance, const AccountRules& rules);
 
@@ -512,10 +530,12 @@ struct BuyingPower {
   Money short_requirement;  ///< The margin requirement: in portfolio mode, the portfolio's whole.
 };
 
-/// Per-contract naked short requirement excluding premium: 100 * max(20% of spot
-/// less the out-of-the-money amount, 10% of spot for calls or of strike for puts).
-/// Without a valid spot the strike stands in for it.
-[[nodiscard]] Money naked_requirement(const md::OptionContract& contract, std::optional<double> spot);
+/// Per-contract naked short requirement excluding premium, FINRA Rule 4210(f)(2)'s
+/// minimum: 100 * max(20% of spot less the out-of-the-money amount, 10% of spot for
+/// calls or of strike for puts), with 15% in place of 20% on a broad-based index
+/// (md::is_broad_index; VIX keeps 20%) unless `index_rate` is false. Without a valid
+/// spot the strike stands in for it.
+[[nodiscard]] Money naked_requirement(const md::OptionContract& contract, std::optional<double> spot, bool index_rate = true);
 
 /// An option position for margin: one entry per contract.
 struct MarginLeg {
@@ -542,6 +562,7 @@ struct MarginPolicy {
   /// work, its exact checks counted with its pivots. False for drivers 1-12, whose
   /// budget was 50,000,000 units of pivots alone (docs/margin-allocation.md).
   bool revised_budget = true;
+  bool index_rate = true;  ///< Broad-based index options at 15% of spot, not 20%. False for replay drivers 1-13.
   /// Strategy margin already solved, per underlying, which a session keeps; null
   /// solves every time. It changes no answer, only whether one is solved again.
   detail::MarginCache* cache = nullptr;

@@ -1307,8 +1307,16 @@ same as soon as its shares are reduced, so none of them opens a position later. 
 order whose product has no session left on its trading date is refused, a chained order
 that cannot be placed is its own rejected order, a market batch an account cannot apply
 stops it only until one succeeds, and working share orders block a payout
-([paper trading](paper-trading.md)). Runs recorded with drivers 1–13 verify as they were
-recorded; they can no longer be resumed or restarted.
+([paper trading](paper-trading.md)). It also holds 15% of the index, not 20%, behind a
+naked short on a broad-based index; caps a payout that fixes the floor at the starting
+balance by that floor, not by the higher one it replaces; projects tonight's floor from
+the closed balance under a balance drawdown; books a settlement's exercise fee in its
+round trip; and gives playbooks and close-sigma alerts history with splits restated and
+an AM settlement's last night its share of variance. Runs recorded with drivers 1–13
+verify as they were recorded; they can no longer be resumed or restarted. One exception:
+a run started with `--american-model bs2002` can verify differently, because more
+contracts near that formula's limit are now priced on the tree
+([American analytics](american-analytics.md)).
 
 Authored-halt decisions use New York time, or say "for the rest
 of the day" when the halt reaches the regular close (including early closes).

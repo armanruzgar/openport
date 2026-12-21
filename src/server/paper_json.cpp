@@ -812,6 +812,7 @@ json portfolio_json(const TradingView& view) {
     auto& l = lifetimes[t.symbol];
     ++l.round_trips;
     l.realised = l.realised + t.gross + t.dividends;
+    l.fees = l.fees + borrow_fees(t, s.cash_flows);
     if (!t.closed) { l.trade = "s" + std::to_string(t.fills.front()); l.opened = t.opened; }
   }
   const auto trade_of = [&](const std::string& symbol) {
@@ -1372,6 +1373,8 @@ json trades_json(const TradingView& view, std::string_view status, bool current_
     const auto first = t.fills.front();
     const auto last = open ? std::uint64_t{0} : t.fills.back();
     const auto note = s.annotations.find("s" + std::to_string(first));
+    const auto fees = borrow_fees(t, s.cash_flows);
+    const auto net = t.gross + t.dividends - fees;
     share_trades.push_back({{"kind", "shares"}, {"id", "s" + std::to_string(first)}, {"attempt", attempt},
         {"symbol", t.symbol}, {"direction", t.direction > 0 ? "long" : "short"}, {"status", open ? "open" : "closed"},
         {"opened", md::format_timestamp(t.opened)},
@@ -1382,8 +1385,8 @@ json trades_json(const TradingView& view, std::string_view status, bool current_
         {"average_open", average(t.open_notional, t.opened_shares)},
         {"average_close", average(t.close_notional, t.closed_shares)},
         {"cost", t.open_notional.str()}, {"gross", t.gross.str()}, {"dividends", t.dividends.str()},
-        {"fees", Money{}.str()}, {"net", (t.gross + t.dividends).str()},
-        {"return", open || t.open_notional == Money{} ? json(nullptr) : number((t.gross + t.dividends).dollars() / t.open_notional.dollars())},
+        {"fees", fees.str()}, {"net", net.str()},
+        {"return", open || t.open_notional == Money{} ? json(nullptr) : number(net.dollars() / t.open_notional.dollars())},
         {"mark", mark}, {"unrealised", unrealised},
         {"opened_by", source(first)}, {"option", option_of(first)},
         {"closed_by", source(last)}, {"closing_option", option_of(last)},
@@ -1622,7 +1625,9 @@ json account_ticks_json(const EngineStatus& status) {
 
 json tail_risk_json(const TailRisk& value) {
   const auto num = [](const std::optional<double>& x) -> json { return x ? number(*x) : json(nullptr); };
-  return json{{"complete", value.complete}, {"observations", value.observations},
+  json splits = json::array();
+  for (const auto& day : value.suspected_splits) splits.push_back(md::format_date(day));
+  return json{{"complete", value.complete}, {"observations", value.observations}, {"suspected_splits", splits},
     {"var95", num(value.var95)}, {"es95", num(value.es95)}, {"var99", num(value.var99)}, {"es99", num(value.es99)},
     {"tail99_reason", value.var99 ? json(nullptr)
         : json(value.tail99_reason.value_or("Needs fresh valuations and at least 100 aligned daily moves"))},

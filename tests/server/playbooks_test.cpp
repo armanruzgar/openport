@@ -1593,6 +1593,20 @@ TEST(PlaybookApi, PassOddsAddChallengeEconomicsForAProgram) {
   ASSERT_TRUE(economics.at("break_even_pass").is_number());
   EXPECT_GT(economics.at("break_even_pass").get<double>(), 0);
   EXPECT_LT(economics.at("break_even_pass").get<double>(), 0.5);
+  // The economics buy a new attempt: its 30-day window opens with it, not with the
+  // account's, which has a day left of its own.
+  const auto started = e.started;
+  const auto day = e.day;
+  e.day = md::date_from_days(md::days_since_epoch(e.days.back().day) + 1);
+  e.started = md::new_york_to_utc(md::date_from_days(md::days_since_epoch(e.day) - 29), 10, 0);
+  source.view->config.rules.time_limit_days = 30;
+  response = server::handle_api({"GET", "/api/account/pass-odds?samples=50&economics=true&payout_odds=0.25&payout=100"}, source);
+  ASSERT_EQ(response.status, 200) << response.body;
+  EXPECT_LT(json::parse(response.body).at("pass").get<double>(), 1);
+  EXPECT_EQ(json::parse(response.body).at("economics").at("steps")[0].at("pass"), 1) << response.body;
+  source.view->config.rules.time_limit_days = 0;
+  e.started = started;
+  e.day = day;
   response = server::handle_api({"GET", "/api/account/pass-odds?samples=50&economics=true&payout_odds=0.25&payout=100"}, source);
   ASSERT_EQ(response.status, 200) << response.body;
   economics = json::parse(response.body).at("economics");

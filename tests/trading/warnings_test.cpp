@@ -80,6 +80,36 @@ TEST(TradingWarnings, ABookOverALimitOrNearOneByGammaIsWarned) {
   EXPECT_EQ(find(warnings, "DELTA_HEADROOM"), nullptr);
 }
 
+TEST(TradingWarnings, ABalanceDrawdownsRatchetIsWarnedFromTheClosedBalance) {
+  for (const bool revised : {true, false}) {
+    ScriptedMarket f; auto c = config(); c.rules.drawdown_mode = DrawdownMode::EndOfDay;
+    c.rules.drawdown_basis = DrawdownBasis::Balance;
+    TradingSession s(c, f.time); s.set_revised_closes(revised); f.seed(s);
+    ASSERT_TRUE(s.submit(f.market("long", 2), f.time).decision.ok());
+    // An open gain raises equity alone: the floor follows the closed balance, which has not moved.
+    f.next(); s.on_quotes({f.quote("7.00", "7.20")}, {f.valuation()}, f.time);
+    ASSERT_GT(s.snapshot()->equity, m("10000"));
+    EXPECT_EQ(find(s.warnings(), "FLOOR_RATCHET") == nullptr, revised);
+    // A closed gain under an open loss that takes equity below the start does move it.
+    ASSERT_TRUE(s.submit(f.market("sold", 2, Side::Sell), f.time).decision.ok());
+    ASSERT_TRUE(s.submit(f.market("again", 3), f.time).decision.ok());
+    f.next(); s.on_quotes({f.quote("3.00", "3.20")}, {f.valuation()}, f.time);
+    ASSERT_LT(s.snapshot()->equity, m("10000"));
+    const auto balance = plan_inputs(*s.snapshot()).balance;
+    ASSERT_GT(balance, m("10000"));
+    const auto warnings = s.warnings();
+    const auto* ratchet = find(warnings, "FLOOR_RATCHET");
+    ASSERT_EQ(ratchet != nullptr, revised);
+    if (revised) {
+      EXPECT_DOUBLE_EQ(*ratchet->actual, (balance - m("1000")).dollars());
+      EXPECT_NE(ratchet->message.find("closed balance"), std::string::npos) << ratchet->message;
+      f.time = md::new_york_to_utc({2026, 9, 23}, 9, 45);
+      ASSERT_TRUE(s.roll_day(f.time).decision.ok());
+      EXPECT_EQ(s.snapshot()->evaluation.floor, balance - m("1000"));
+    }
+  }
+}
+
 TEST(TradingWarnings, TonightsRatchetAndASoftFloorAboveEquityAreWarned) {
   ScriptedMarket f; auto c = config(); c.rules.drawdown_mode = DrawdownMode::EndOfDay;
   TradingSession s(c, f.time); f.seed(s);

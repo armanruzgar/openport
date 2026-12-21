@@ -258,32 +258,49 @@ TEST(TradingEvaluation, BuyingPowerReservesWorkingOrdersAndRejectsShortfalls) {
 
 TEST(TradingEvaluation, NakedShortsHoldBuyBackValuePlusRequirement) {
   const auto call = *md::parse_osi("SPXW261022C05000000");
-  EXPECT_EQ(naked_requirement(call, 5000.0), m("100000"));
+  EXPECT_EQ(naked_requirement(call, 5000.0), m("75000"));  // a broad-based index: 15%
   auto put = call;
   put.type = pricing::OptionType::Put;
-  EXPECT_EQ(naked_requirement(put, 5200.0), m("84000"));  // 20% of 5200 less 200 OTM
+  EXPECT_EQ(naked_requirement(put, 5200.0), m("58000"));  // 15% of 5200 less 200 OTM
   auto high_call = call;
   high_call.strike = 5200;
-  EXPECT_EQ(naked_requirement(high_call, 5000.0), m("80000"));
-  EXPECT_EQ(naked_requirement(put, std::nullopt), m("100000"));  // strike stands in for spot
+  EXPECT_EQ(naked_requirement(high_call, 5000.0), m("55000"));
+  EXPECT_EQ(naked_requirement(put, std::nullopt), m("75000"));  // strike stands in for spot
+  EXPECT_EQ(naked_requirement(put, 6000.0), m("50000"));  // never under 10% of a put's strike
+  // Every broad-based index, whatever its root; ETFs, stocks and volatility indexes hold 20%.
+  for (const auto* symbol : {"SPX261022C05000000", "NDXP261022C05000000", "RUTW261022C05000000", "XSP261022C05000000",
+                             "DJX261022C05000000"})
+    EXPECT_EQ(naked_requirement(*md::parse_osi(symbol), 5000.0), m("75000")) << symbol;
+  for (const auto* symbol : {"SPY261022C05000000", "VIX261021C05000000", "VIXW261028C05000000", "AAPL261022C05000000"})
+    EXPECT_EQ(naked_requirement(*md::parse_osi(symbol), 5000.0), m("100000")) << symbol;
+  // Without the index rate (replay drivers 1-13), an index holds 20% too.
+  EXPECT_EQ(naked_requirement(call, 5000.0, false), m("100000"));
+  EXPECT_EQ(naked_requirement(put, 5200.0, false), m("84000"));
 
   ScriptedMarket f;
   AccountRules rules;
   rules.buying_power = true;
   {
-    TradingSession s(rules_config("100000", rules), f.time);
+    TradingSession s(rules_config("75000", rules), f.time);
     f.seed(s);
     const auto decision = s.submit(f.market("naked", 1, Side::Sell), f.time).decision;
     EXPECT_EQ(decision.code, Reason::BUYING_POWER);
-    EXPECT_DOUBLE_EQ(*decision.actual, 100000.65);
+    EXPECT_DOUBLE_EQ(*decision.actual, 75000.65);
+    // Replay drivers 1-13 held 20% of an index's spot.
+    s.set_revised_closes(false);
+    EXPECT_DOUBLE_EQ(*s.submit(f.market("naked-20", 1, Side::Sell), f.time).decision.actual, 100000.65);
   }
   TradingSession s(rules_config("200000", rules), f.time);
   f.seed(s);
   ASSERT_TRUE(s.submit(f.market("naked", 1, Side::Sell), f.time).decision.ok());
   const auto power = s.snapshot()->buying_power;
   EXPECT_EQ(s.snapshot()->account.cash, m("200399.35"));
-  EXPECT_EQ(power.short_requirement, m("100410"));
-  EXPECT_EQ(power.available, m("99989.35"));
+  EXPECT_EQ(power.short_requirement, m("75410"));
+  EXPECT_EQ(power.available, m("124989.35"));
+  // The same book under the older rate, not the answer already solved for this one.
+  s.set_revised_closes(false);
+  EXPECT_EQ(s.snapshot()->buying_power.short_requirement, m("100410"));
+  EXPECT_EQ(s.snapshot()->buying_power.available, m("99989.35"));
 }
 
 TEST(TradingEvaluation, ExpiryCutoffCancelsWorkingOrdersAutoClosesAndBlocksOpening) {

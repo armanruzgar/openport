@@ -83,7 +83,7 @@ export function MarginSettings({ value, onChange, disabled }: { value: MarginCho
         ? "IRA: spreads net to what they can lose and long calls cover short calls, but short puts are cash-secured, no straddles pair and nothing is sold naked or short."
         : portfolio
           ? "Portfolio margin: each underlying holds its largest loss over the price scan, at implied volatility moved up and down by the shock; long options count as collateral."
-          : "Strategy margin: spreads net to their width, covered calls hold nothing, and naked shorts hold Reg T's 20% of spot."}
+          : "Strategy margin: spreads net to their width, covered calls hold nothing, and naked shorts hold Reg T's 20% of spot, or 15% on broad-based indexes such as SPX."}
       {value.house_margin_percent ? ` House margin adds ${value.house_margin_percent}% to ${portfolio ? "the scan" : "naked and short-sale requirements"}.` : ""}</p>
     <div className="grid grid-cols-2 gap-2">
       {([ ["cash_credit_rate_bps", "Cash credit rate (bps/year)"], ["margin_debit_rate_bps", "Margin debit rate (bps/year)"],

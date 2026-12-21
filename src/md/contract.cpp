@@ -59,6 +59,10 @@ bool is_index_underlying(std::string_view underlying) {
   return false;
 }
 
+bool is_broad_index(std::string_view underlying) {
+  return underlying != "VIX" && is_index_underlying(underlying);
+}
+
 bool is_late_close_underlying(std::string_view underlying) {
   return is_index_underlying(underlying) ||
          std::binary_search(kLateCloseEtfs.begin(), kLateCloseEtfs.end(), underlying);

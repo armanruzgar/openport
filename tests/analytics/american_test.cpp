@@ -215,6 +215,8 @@ TEST(AmericanAnalytics, NoLongCarryFallsBackToOwnYieldWithDocumentedClamp) {
     analytics::AnalyticsOptions options;
     options.fallback_rate = .045;
     const auto m = analytics::analyze(book.underlyings().at("SPY"), book, as_of, options);
+    // The correction could not follow the carry the quotes imply, and says so.
+    EXPECT_TRUE(m.slices[0].carry_clamped);
     for (const auto* side : {&m.slices[0].strikes[0].call, &m.slices[0].strikes[0].put}) {
       const auto* raw = book.option(side->id);
       const auto iv = pricing::implied_vol_black(raw->mid(), raw->contract.type, f0, 100, t, d);

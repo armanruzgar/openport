@@ -31,7 +31,9 @@ minimum), and a nonnegative call tail excludes an unbounded loss. Reserves need
 not be branched: integer allocations give integer reserve units automatically.
 
 Cash accounts have no option pools or straddles. IRAs have pools but no straddles.
-Share relations and naked house uplifts use the same account rules as before.
+Share relations and naked house uplifts use the same account rules as before. A
+short's naked requirement is only its coefficient in the baseline: whether its rate is
+20% of spot or a broad-based index's 15% changes no constraint and no step of the proof.
 
 ## Why this is the optimum
 

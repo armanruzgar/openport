@@ -234,6 +234,8 @@ export interface Expiry {
   discount: Num
   rate: Num
   rate_fitted: boolean
+  /** Standard error of a rate fitted on this expiry's own strikes; null when it was not. Absent from older servers. */
+  rate_stderr?: Num
   rate_source?: "parity" | "term" | "curve" | "assumed" | null
   rate_curve_symbol?: string | null
   deamericanized?: boolean | null

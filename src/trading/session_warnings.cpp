@@ -227,12 +227,15 @@ std::vector<RiskWarning> warnings_of(const State& s, const std::map<std::string,
         "Lower it in personal guardrails; a lower setting is pending until rollover, and a reset applies pending settings",
         now.equity.dollars(), now.soft_floor->dollars());
   if (now.valuation_complete) {
-    // Tonight's close at today's equity: an end-of-day floor ratchets, pending
-    // guardrails apply, and a percent soft floor follows the plan floor.
-    const auto tomorrow = rules.max_drawdown > Money{} ? evaluation_tomorrow_floor(e, rules, now.equity) : e.floor;
+    // Tonight's close at today's equity (or closed balance, which a balance drawdown
+    // trails): an end-of-day floor ratchets, pending guardrails apply, and a percent
+    // soft floor follows the plan floor.
+    const bool balance = s.revised_closes && rules.drawdown_basis == DrawdownBasis::Balance;
+    const auto close = balance ? plan_inputs(s, now.equity).balance : now.equity;
+    const auto tomorrow = rules.max_drawdown > Money{} ? evaluation_tomorrow_floor(e, rules, close) : e.floor;
     if (rules.max_drawdown > Money{} && tomorrow > e.floor) {
       const bool locks = rules.lock_balance > Money{} && tomorrow == rules.lock_balance && !e.floor_locked;
-      add("FLOOR_RATCHET", false, "aggregate", {}, "Closing at today's equity " + dollars(now.equity) + " raises the floor tonight from " +
+      add("FLOOR_RATCHET", false, "aggregate", {}, std::string("Closing at today's ") + (balance ? "closed balance " : "equity ") + dollars(close) + " raises the floor tonight from " +
           dollars(e.floor) + " to " + dollars(tomorrow) + (locks ? ", where it locks" : "") +
           ": what the day gained is then no longer room to lose", tomorrow.dollars(), e.floor.dollars());
     }

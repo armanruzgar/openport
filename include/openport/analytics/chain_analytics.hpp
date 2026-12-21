@@ -114,6 +114,10 @@ struct SliceMetrics : ExposureValues {
   /// when cash dividends or any contract's inputs sent the expiry to the lattice.
   pricing::AmericanModel eep_model = pricing::AmericanModel::LeisenReimer;
   std::vector<Dividend> dividends;  ///< cash payments used in the EEP correction
+  /// The carry the correction used was held at its bound (kMinTreeDividend or
+  /// kMaxTreeDividend), so an expiry whose yield or borrow lies beyond it keeps part
+  /// of its early exercise premium in its forward and IVs.
+  bool carry_clamped = false;
   double atm_iv = kNaN;
   std::vector<StrikeMetrics> strikes;
 };

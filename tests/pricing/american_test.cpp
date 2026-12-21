@@ -201,6 +201,21 @@ TEST(AmericanApproximation, BjerksundStenslandLeavesADegenerateBoundaryToTheLatt
     EXPECT_EQ(premium, binomial_early_exercise_premium(in, 31));
     EXPECT_GT(premium, 0.1);
   }
+  // Just above that cut-off the trigger is off its floor but still gives up most of the
+  // premium (100%, 18%, 9% and 6% of it here, over the 31-step tree's own error): the
+  // lattice keeps these too.
+  const BsmInputs near[] = {{kPut, 100, 100, 1.777, 0.06, 0, 0.04},
+                            {kPut, 100, 100, 1.45, 0.06, 0, 0.04},
+                            {kPut, 100, 100, 1.29, 0.06, 0, 0.04},
+                            {kCall, 100, 100, 1, 0.045, 0.2, 0.09}};
+  for (const auto& in : near) {
+    SCOPED_TRACE(testing::Message() << static_cast<int>(in.type) << " T=" << in.expiry << " vol=" << in.vol);
+    AmericanModel used = AmericanModel::BjerksundStensland2002;
+    const double premium = early_exercise_premium(in, AmericanModel::BjerksundStensland2002, 31, {}, &used);
+    EXPECT_EQ(used, AmericanModel::LeisenReimer);
+    const double converged = binomial_early_exercise_premium(in, 801);
+    EXPECT_NEAR(premium, converged, 0.05 * converged);
+  }
   // Just inside the domain the closed form still prices, close to the tree.
   const BsmInputs inside{kCall, 100, 100, 1, 0.045, 0.2, 0.15};
   ASSERT_TRUE(std::isfinite(bjerksund_stensland_price(inside)));

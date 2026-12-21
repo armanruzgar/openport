@@ -143,7 +143,7 @@ export function ruleText(account: Account, fee?: string, dailyLoss?: string) {
               Spreads net to their worst loss; unpaired short puts hold their strike × 100 per contract in cash. Long premium is paid in full,
               straddles do not pair, and short shares are prohibited.</>
             : <>Strategy margin: long premium is paid in full.
-        A naked short holds its buy-back value plus 100 × max(20% of spot − out-of-the-money amount, 10% of spot or strike). Spreads are netted: a vertical holds its width,
+        A naked short holds its buy-back value plus 100 × max(20% of spot − out-of-the-money amount, 10% of spot or strike), with 15% in place of 20% on broad-based indexes such as SPX (not VIX). Spreads are netted: a vertical holds its width,
         an iron condor its wider wing, a calendar nothing beyond its debit, and a position with a bounded worst case at expiry never more than that loss.
         Every 100 shares cover an option: a covered call holds nothing beyond its shares, a short put against short shares its buy-back value, and a long call caps 100 short shares at its strike.
         A short straddle or strangle holds its greater side plus the other side's buy-back value.</>}

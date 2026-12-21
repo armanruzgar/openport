@@ -736,6 +736,7 @@ TEST(Api, RateSourcesAndDeamericanisationAreIncludedInBothExpiryViews) {
       EXPECT_EQ(expiry["rate_source"], curve ? "curve" : "assumed");
       EXPECT_EQ(expiry["rate_curve_symbol"], curve ? json("SPX") : json(nullptr));
       EXPECT_EQ(expiry["rate_fitted"], false);
+      EXPECT_TRUE(expiry["rate_stderr"].is_null());
       EXPECT_EQ(expiry["deamericanized"], true);
       EXPECT_EQ(expiry["eep_model"], "leisen_reimer");
     }
@@ -745,6 +746,8 @@ TEST(Api, RateSourcesAndDeamericanisationAreIncludedInBothExpiryViews) {
   const auto expiry = get(european, "/api/underlyings/SPX/chain")["expiry"];
   EXPECT_EQ(expiry["rate_source"], "parity");
   EXPECT_EQ(expiry["rate_fitted"], true);
+  ASSERT_TRUE(expiry["rate_stderr"].is_number());
+  EXPECT_GE(expiry["rate_stderr"].get<double>(), 0);
   EXPECT_EQ(expiry["deamericanized"], false);
   EXPECT_TRUE(expiry["eep_model"].is_null());
   EXPECT_TRUE(expiry["rate_curve_symbol"].is_null());

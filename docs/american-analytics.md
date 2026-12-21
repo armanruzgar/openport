@@ -30,7 +30,10 @@ rate (`openportd --rate R`, default `0.04`, permitted range `[-0.05, 0.25]`).
    longer live expiries, falling back to own q if no longer tenor is available.
    With no known cash before expiry, clamp tree q to **[-5%, 20%]**: a modelling
    safeguard covering negative carry and high dividend/borrow yields while
-   limiting amplified timing noise.
+   limiting amplified timing noise. A yield or borrow cost beyond the bound leaves part
+   of the premium in the forward and IVs (at 40% borrow, about +1.6% on a six-month
+   forward and up to 7 vol points on an OTM IV of a 70% vol stock): the expiry's
+   model-free IV then reports `eep: "partial"` and `proxy`.
    With known cash, use the escrowed spot and residual carry described below
    instead of borrowing or clamping q.
 3. Evaluate American minus European prices on the **same 31-step Leisen-Reimer
@@ -245,7 +248,10 @@ dividends before expiry, a nonpositive rate, zero vol or time, or a non-finite
 result. BS2002 is also undefined where carry is strongly negative against vol over
 the tenor (b·T + 2σ√T ≤ 0 in its call form, b the call's cost of carry and the put's
 negated): its exercise trigger then falls to or below its floor, so it would price
-at intrinsic and report no premium, and the tree takes those expiries. Each expiry reports the model that actually removed its EEP as
+at intrinsic and report no premium. Just above that cut-off the premium is still mostly
+missing: against an 801-step tree, puts at 2–9% rates and 4–20% vol were short by 18% of
+it at worst with 0.2σ√T left and 5% with 0.4σ√T left, about what the 31-step tree misses
+there. The tree takes the contracts with less than 0.4σ√T. Each expiry reports the model that actually removed its EEP as
 `eep_model` (`leisen_reimer`, `bjerksund_stensland_2002` or `barone_adesi_whaley`;
 null when not de-Americanised). Run records include the choice only when it is not
 the default, so existing recordings keep their bytes and verify unchanged.

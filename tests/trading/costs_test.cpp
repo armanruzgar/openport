@@ -422,6 +422,32 @@ TEST(FeeSchedule, ExerciseAndDeliveryPayPerContractWhileCashSettlementIsFree) {
   EXPECT_EQ(Json(closures[0]).get<Closure>().fee, m("10.00"));
   EXPECT_EQ(TradingSession::recover(FileJournal::read(path)).snapshot_json(), session.snapshot_json());
   EXPECT_NEAR(session.snapshot()->attribution.total(), (session.snapshot()->equity - session.snapshot()->start_of_day_equity).dollars(), 1e-6);
+  // Each round trip's parts add up to its own net, the settlement's fee included. Replay
+  // drivers 1-13 left that fee out of them.
+  const auto net_of = [&](const TradingSession& s, const md::OptionContract& contract) {
+    for (const auto& trade : lifecycles(s.snapshot()->recent_fills, s.snapshot()->closures, s.contracts()))
+      if (trade.symbol == contract.osi_symbol())
+        return std::pair{(trade.gross - trade.fees).dollars(), s.snapshot()->trip_attributions.at(std::to_string(trade.first_fill)).total()};
+    throw std::runtime_error("no such trade");
+  };
+  for (const auto& contract : {call, expiring}) {
+    const auto [net, parts] = net_of(session, contract);
+    EXPECT_NEAR(parts, net, 1e-6) << contract.osi_symbol();
+  }
+  for (const bool revised : {true, false}) {
+    TradingSession old(c, time);
+    old.set_revised_closes(revised);
+    ASSERT_TRUE(old.define(expiring, time).decision.ok());
+    old.on_quotes({{expiring.osi_symbol(), 1, time, m("10.00"), m("10.20"), 10, 10}},
+                  {{expiring.osi_symbol(), time, 0.6, 0.02, 0.5, -0.05, 510, 510, 0.99,
+                    md::years_between(time, expiring.expiry_time()), 0.2, true}},
+                  time, {{"SPY", time, m("510")}});
+    ASSERT_TRUE(old.submit(buy("expiry", expiring), time).decision.ok());
+    old.on_quotes({}, {}, expiring.expiry_time(), {{"SPY", expiring.expiry_time(), m("510")}});
+    ASSERT_TRUE(old.settle(expiring.osi_symbol(), m("510"), expiring.expiry_time()).decision.ok());
+    const auto [net, parts] = net_of(old, expiring);
+    EXPECT_NEAR(parts, net + (revised ? 0 : 10), 1e-6);
+  }
 
   // An index option settles in cash, with no fee.
   ScriptedMarket market;

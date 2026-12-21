@@ -325,7 +325,7 @@ json result_for(Desk& desk, const BacktestRequest& request, const std::filesyste
   for (const auto& trade : trading::share_lifecycles(snapshot.stock_fills, snapshot.dividends)) stock_trades.push_back({
       {"symbol", trade.symbol}, {"opened", md::format_timestamp(trade.opened)},
       {"closed", trade.closed ? json(md::format_timestamp(*trade.closed)) : json(nullptr)},
-      {"net", (trade.gross + trade.dividends).str()}, {"shares", trade.shares}});
+      {"net", (trade.gross + trade.dividends - trading::borrow_fees(trade, snapshot.cash_flows)).str()}, {"shares", trade.shares}});
   json trips = json::array();
   const auto recovery = trading::FileJournal::read((directory / journal).string());
   for (const auto& record : recovery.records) {

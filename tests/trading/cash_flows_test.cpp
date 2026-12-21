@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "openport/trading/history.hpp"
 #include "openport/trading/session.hpp"
 #include "support/recording.hpp"
 #include "support/journal.hpp"
@@ -107,6 +108,18 @@ TEST(TradingCashFlows, PortfolioDebitAndShortBorrowPostAsOtherProfitAndLoss) {
   EXPECT_DOUBLE_EQ(borrow.snapshot()->attribution.other, -50);
   EXPECT_EQ(borrow.snapshot()->cash_flows[0].kind, "borrow_fee");
   EXPECT_EQ(borrow.snapshot()->cash_flows[0].symbol, "SPY");
+  // The fee belongs to the round trip that was short into the rollover, and its parts by
+  // Greek already count it. One opened at that rollover's time, or in another stock, pays none.
+  ASSERT_TRUE(borrow.trade_stock("SPY", 100, next, StockPrice{"SPY", next, m("500")}).decision.ok());
+  ASSERT_TRUE(borrow.trade_stock("SPY", -100, next, StockPrice{"SPY", next, m("500")}).decision.ok());
+  ASSERT_TRUE(borrow.trade_stock("QQQ", -100, next, StockPrice{"QQQ", next, m("400")}).decision.ok());
+  const auto snapshot = borrow.snapshot();
+  const auto trips = share_lifecycles(snapshot->stock_fills, snapshot->dividends);
+  ASSERT_EQ(trips.size(), 3U);
+  EXPECT_EQ(borrow_fees(trips[0], snapshot->cash_flows), m("50"));
+  EXPECT_EQ(borrow_fees(trips[1], snapshot->cash_flows), Money{});
+  EXPECT_EQ(borrow_fees(trips[2], snapshot->cash_flows), Money{});
+  EXPECT_NEAR(snapshot->trip_attributions.at("s1").total(), -50, 1e-9);
   c.rules.margin = MarginMode::Strategy; c.rules.buying_power = false;
   TradingSession strategy(c, time);
   ASSERT_TRUE(strategy.trade_stock("SPY", 300, time, StockPrice{"SPY", time, m("500")}).decision.ok());

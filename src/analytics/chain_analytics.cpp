@@ -391,6 +391,7 @@ UnderlyingMetrics analyze(const UnderlyingBook& book, const ChainBook& chain, md
     bool deamericanized = false;
     std::vector<Dividend> dividends;
     pricing::AmericanModel eep_model;
+    bool carry_clamped = false;
   };
   std::vector<Fitted> fitted;
   std::vector<double> long_rates;
@@ -489,10 +490,10 @@ UnderlyingMetrics analyze(const UnderlyingBook& book, const ChainBook& chain, md
     const double forward = f.forward.ok ? f.forward.forward : out.spot / discount;
     const double rate = -std::log(discount) / f.years;
     const double own_dividend = rate - std::log(forward / out.spot) / f.years;
-    double dividend = std::clamp(
+    const double implied_dividend =
         f.years * 365 < options.min_days_for_rate && std::isfinite(term_dividend) ? term_dividend
-                                                                                  : own_dividend,
-        kMinTreeDividend, kMaxTreeDividend);
+                                                                                  : own_dividend;
+    double dividend = std::clamp(implied_dividend, kMinTreeDividend, kMaxTreeDividend);
     std::vector<Dividend> used_dividends;
     std::vector<pricing::CashDividend> cash;
     double reserve = 0;
@@ -513,6 +514,7 @@ UnderlyingMetrics analyze(const UnderlyingBook& book, const ChainBook& chain, md
       dividend = rate - std::log(forward / escrow) / f.years;
     }
     if (!std::isfinite(dividend)) continue;
+    f.carry_clamped = cash.empty() && dividend != implied_dividend;
     for (const auto& [strike, pair] : f.slice->strikes) {
       const auto* call = chain.option(pair.call);
       const auto* put = chain.option(pair.put);
@@ -568,6 +570,7 @@ UnderlyingMetrics analyze(const UnderlyingBook& book, const ChainBook& chain, md
     sm.deamericanized = f.deamericanized;
     sm.eep_model = f.eep_model;
     sm.dividends = std::move(f.dividends);
+    sm.carry_clamped = f.carry_clamped;
     if (!sm.forward.ok) {
       // Keep unanchored slices visible with missing analytics and receipt coverage.
       sm.forward.forward = out.spot / sm.forward.discount;

@@ -15,6 +15,7 @@ function Tail({ label, risk }: { label: string; risk: TailRisk }) {
         <div key={label}><dt className="text-muted">{label}</dt><dd>{amount(value)}</dd></div>)}
     </dl>{risk.tail99_reason && <p className="text-xs text-muted">99% unavailable: {risk.tail99_reason}.</p>}</> : <p className="text-xs text-muted">Unavailable: needs fresh valuations and at least 20 aligned daily moves{label.includes("ATM") ? " with observed ATM IV changes" : ""}.</p>}
     {risk.first && <p className="text-xs text-muted">{risk.first} – {risk.last}</p>}
+    {!!risk.suspected_splits?.length && <p className="text-xs text-warn">Left out the move on {risk.suspected_splits.join(", ")}: the price changed like a share split no one declared. If it was not one, the losses here are understated.</p>}
   </section>
 }
 /** Stress rows without an account carry no floor or margin, and the panel leaves those columns out. */

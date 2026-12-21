@@ -63,6 +63,7 @@ std::vector<bool> inliers(const std::vector<ParityPoint>& points, double discoun
 struct Line {
   double intercept = 0.0;
   double slope = 0.0;
+  double slope_error = 0.0;
   int points = 0;
   bool ok = false;
 };
@@ -91,6 +92,14 @@ Line fit(const std::vector<ParityPoint>& points, const std::vector<bool>& use) {
   if (!(sxx > 1e-12 * sw)) return line;
   line.slope = sxy / sxx;
   line.intercept = ybar - line.slope * xbar;
+  double residuals = 0;
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    if (!use[i]) continue;
+    const auto& p = points[i];
+    const double r = p.call_mid - p.put_mid - (line.intercept + line.slope * p.strike);
+    residuals += p.weight * r * r;
+  }
+  line.slope_error = std::sqrt(residuals / (line.points - 2) / sxx);
   line.ok = std::isfinite(line.slope) && std::isfinite(line.intercept);
   return line;
 }
@@ -110,7 +119,7 @@ ForwardEstimate implied_forward(std::span<const ParityPoint> input, double expir
       -line.slope <= std::exp(0.05 * expiry_years)) {
     const double forward = line.intercept / -line.slope;
     if (std::isfinite(forward) && forward > 0)
-      return {forward, -line.slope, line.points, true, true};
+      return {forward, -line.slope, line.points, true, true, line.slope_error};
   }
   return implied_forward_given_discount(points, discount);
 }

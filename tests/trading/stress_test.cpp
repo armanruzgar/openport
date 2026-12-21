@@ -112,6 +112,26 @@ TEST(HistoricalRisk, AlignsBothEndpointsExcludesTodayAndCapsAt252Closes) {
   const auto no_iv = historical_risk(ledger, {}, history, now, md::kNanosPerMinute, prices);
   EXPECT_TRUE(no_iv.sticky_strike.complete); EXPECT_FALSE(no_iv.atm_vol_change.complete);
 }
+TEST(HistoricalRisk, AMarkedSplitIsLeftOutAndNamedNotLost) {
+  const auto now = md::new_york_to_utc({2026, 9, 22}, 10, 0);
+  Ledger ledger; ledger.trade_stock("SPY", 100, Money::parse("100"), {});
+  std::map<std::string, std::vector<HistoricalClose>> history;
+  double price = 200;
+  const auto first = md::days_since_epoch({2026, 7, 1});
+  for (int i = 0; i < 60; ++i) {
+    const auto date = md::date_from_days(first + i);
+    if (!md::stock_session(md::new_york_to_utc(date, 12, 0)).open) continue;
+    price *= 1 + (i % 2 ? 0.01 : -0.01);
+    const bool split = date == md::Date{2026, 8, 10};
+    if (split) price /= 2;
+    history["SPY"].push_back({date, price, {}, split});
+  }
+  const auto risk = historical_risk(ledger, {}, history, now, md::kNanosPerMinute, {{"SPY", 100}});
+  ASSERT_TRUE(risk.sticky_strike.complete);
+  EXPECT_EQ(risk.sticky_strike.observations, history["SPY"].size() - 2);
+  EXPECT_LT(*risk.sticky_strike.es95, 101);  // $10,000 of shares: 1% days, not a 50% one
+  EXPECT_EQ(risk.sticky_strike.suspected_splits, (std::vector<md::Date>{{2026, 8, 10}}));
+}
 TEST(HistoricalRisk, VolVariantRepricesOptionsWithObservedAtmChanges) {
   test::ScriptedMarket f;
   Ledger ledger; ledger.fill(f.contract, -1, Money::parse("4"), {});

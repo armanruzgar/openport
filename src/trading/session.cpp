@@ -75,43 +75,14 @@ Evaluation fresh_evaluation(const State& s, std::uint64_t attempt) {
 /// A review always restarts once its finished-day count is reached.
 Money review_size_scaling(State& s, md::Date next_day, Money balance, Events& events) {
   auto& e = s.evaluation;
-  auto& rules = s.config.rules;
-  if (!rules.size_scaling || !e.size_scaling) return {};
-  auto& period = *e.size_scaling;
-  const auto& rule = *rules.size_scaling;
-  if (++period.period_days < static_cast<std::uint64_t>(rule.days)) return {};
-  Money increase;
-  if (e.status == EvaluationStatus::Active && e.starting_balance < rule.max_balance &&
-      size_scaling_profit(e, balance) >= size_scaling_required(e, rule) &&
-      e.payouts.size() - period.payouts_at_start >= static_cast<std::uint64_t>(rule.payouts)) {
-    increase = size_scaling_increase(e, rule);
-    if (increase > Money{}) {
-      const auto old = e.starting_balance;
-      e.starting_balance = old + increase;
-      s.ledger.add_capital(increase);
-      e.peak = e.peak + increase;
-      if (rules.max_drawdown > Money{}) e.floor = e.floor + increase;
-      if (rules.lock_balance > Money{}) rules.lock_balance = rules.lock_balance + increase;
-      const auto scale_loss = [&](Money original) {
-        __extension__ using Wide = __int128;
-        const Wide cents = static_cast<Wide>(original.micros()) * e.starting_balance.micros() /
-            period.original.micros() / 10'000;
-        if (cents > std::numeric_limits<std::int64_t>::max() / 10'000)
-          throw TradingError(Reason::ARITHMETIC_OVERFLOW, "Scaled loss limit overflow");
-        return Money::from_micros(static_cast<std::int64_t>(cents) * 10'000);
-      };
-      rules.max_drawdown = scale_loss(period.original_max_drawdown);
-      rules.daily_loss_limit = scale_loss(period.original_daily_loss_limit);
-      period.history.push_back({next_day, old, e.starting_balance});
-      event(events, "account_scaled", Json{{"old", old}, {"size", e.starting_balance}, {"increase", increase},
-          {"period_start", period.period_started}, {"period_end", e.day}, {"day", next_day}});
-    }
+  const auto old = e.starting_balance;
+  const auto period_start = e.size_scaling ? e.size_scaling->period_started : md::Date{};
+  const auto increase = review_size(e, s.config.rules, next_day, balance, e.payouts.size());
+  if (increase > Money{}) {
+    s.ledger.add_capital(increase);
+    event(events, "account_scaled", Json{{"old", old}, {"size", e.starting_balance}, {"increase", increase},
+        {"period_start", period_start}, {"period_end", e.day}, {"day", next_day}});
   }
-  period.period_started = next_day;
-  period.period_days = 0;
-  period.period_balance = balance + increase;
-  period.period_size = e.starting_balance;
-  period.payouts_at_start = e.payouts.size();
   return increase;
 }
 /// Why shares cannot trade now: they need the stock market's regular session and
@@ -155,6 +126,9 @@ PlanInputs plan_inputs(const TradingSnapshot& s) {
   in.net_realised = s.account.realised - s.account.fees;
   in.flat = s.positions.empty() && s.stocks.empty();
   return in;
+}
+Money closing_measure(const TradingSnapshot& snapshot, const AccountRules& rules) {
+  return snapshot.revised_closes && rules.drawdown_basis == DrawdownBasis::Balance ? plan_inputs(snapshot).balance : snapshot.equity;
 }
 ProgramCosts program_costs(const TradingSnapshot& snapshot, const AccountRules& rules) {
   ProgramCosts out;
@@ -265,8 +239,10 @@ PayoutQuote payout_quote(const TradingSnapshot& s, const AccountRules& rules) {
   // must stay below the equity left.
   if (rules.max_drawdown > Money{} && e.floor_locked)
     q.maximum = std::min(q.maximum, whole_cents(equity - e.floor - Money::from_micros(10'000)));
+  // Replay drivers 1-13 held an unlocked floor where it stood before the payout.
   if (p.after_payout == PayoutFloor::StartingBalance)
-    q.maximum = std::min(q.maximum, whole_cents(equity - std::max(e.floor, e.starting_balance) - Money::from_micros(10'000)));
+    q.maximum = std::min(q.maximum, whole_cents(equity - Money::from_micros(10'000) -
+        (s.revised_closes ? e.starting_balance : std::max(e.floor, e.starting_balance))));
   if (p.after_payout == PayoutFloor::Reset) {
     q.reset_balance = whole_cents(e.starting_balance.prorate(p.reset_percent, 100));
     q.maximum = std::min(q.maximum, whole_cents(equity - *q.reset_balance));
@@ -1309,7 +1285,13 @@ CommandResult TradingSession::settle(const std::string& symbol, Money settlement
     const Money fee = delivers ? exercise_fee(s, assigned) : Money{};
     s.settlements.push_back(settlement_record(s.ledger.positions().at(symbol), settlement, intrinsic, fee, time, source));
     s.ledger.settle(symbol, intrinsic, fee);
-    if (fee > Money{}) s.explained[symbol].costs -= fee.dollars();
+    if (fee > Money{}) {
+      // The fee is the round trip's cost too (replay drivers 1-13 left it out of that).
+      Attribution part;
+      part.costs = -fee.dollars();
+      if (s.revised_closes) explain_part(s, symbol, part);
+      else s.explained[symbol] += part;
+    }
     s.trips.erase(symbol);
     s.settled.insert(symbol);
     s.settling[symbol] = settlement;

@@ -34,7 +34,10 @@ Cboe's February 2025 methodology change.
 
 For American options, subtract each known nonnegative `eep` from its mid.
 `eep` reports `removed`, `partial`, `unavailable` or `not_applicable`. Missing
-EEP leaves the raw mid and marks the result `proxy`. No exercise correction is
+EEP leaves the raw mid and marks the result `proxy`. So does a carry the correction
+held at its bound ([American analytics](american-analytics.md)), as a stock whose borrow
+costs more than 20% a year does: the premiums removed are then too small, and `eep` reads
+`partial`. No exercise correction is
 invented. Negative adjusted mids are unusable.
 
 On the retained strikes, ΔK is half the distance between the two neighbours;
@@ -135,6 +138,26 @@ close-only daily rows for this purpose; candle charts still omit invalid OHLC.
 Daily bars built from observed minutes inherit the coverage of those minutes.
 They are not proof that every trade or opening print was received.
 
+### Splits
+
+A daily close before a split is in the old shares, and a 2:1 split read as a 50% loss
+would swamp every estimate it touches. Whether Cboe's chart history restates its past is
+not documented, and sessions built from observed minutes never do. So each split given
+with `--corporate-actions` ([format](paper-trading.md#splits-and-adjusted-series)) is
+checked against the prices: the vendor's bars before the ex-date, and the observed
+sessions before it, are each divided by the ratio only when their last close is then
+nearer the ex-date's opening price. Estimates read the restated history; charts keep the
+prices that traded.
+
+Without a declared split, a change from one close to the next session's open (or close,
+for a close-only row) that is a whole ratio of 2 or more either way, within 5%, is taken
+for one: close-to-close and Yang–Zhang windows over it are null with reason
+`suspected_split`, cones leave those windows out, and beta and historical VaR leave out
+that day's return. A cash index cannot split, so its moves always count (VIX can double
+overnight). A stock that really halved overnight is caught too, and smaller ratios such
+as 3:2 are not: declare them. Runs recorded with drivers 1–13 evaluate their
+playbooks' realized volatility without either.
+
 Cones use every valid rolling close-to-close estimate in the available history,
 including the current completed window. Quantiles linearly interpolate ordered
 observations at (count−1)p. Return min, p10, p25, p50, p75, p90, max, distinct
@@ -165,7 +188,9 @@ Subtract consecutive expiries' totals, starting with zero at market time, on one
 basis at both ends: MFIV when both expiries have it, otherwise ATM for both, marked
 `proxy`. The two levels are never mixed: MFIV sits above ATM on a skewed smile, so
 their difference is not forward variance. An expiry with neither leaves the
-intervals on both sides of it null. Divide
+intervals on both sides of it null, except an AM series past its last trade: it stands
+in the chain until it settles at the open but can no longer be quoted, so without a
+variance it is left out and the intervals beside it join. Divide
 an interval's variance equally among its business sessions; a full early-close
 session also counts as one. A partly elapsed regular session gets its remaining
 fraction of that day's scheduled regular hours. Weekends and holidays get none.

@@ -108,6 +108,12 @@ TEST(Mfiv, AmericanEepIsRemovedAndPartialOrMissingCorrectionsAreFlagged) {
   auto m = model_free_iv(chain);
   EXPECT_NEAR(m.variance, expected, 1e-14);
   EXPECT_EQ(m.eep, "removed"); EXPECT_FALSE(m.proxy);
+  // A carry held at its bound took too little off every price.
+  chain.carry_clamped = true;
+  m = model_free_iv(chain);
+  EXPECT_NEAR(m.variance, expected, 1e-14);
+  EXPECT_EQ(m.eep, "partial"); EXPECT_TRUE(m.proxy);
+  chain.carry_clamped = false;
   chain.strikes[0].put.eep = kNaN;
   m = model_free_iv(chain);
   EXPECT_EQ(m.eep, "partial"); EXPECT_TRUE(m.proxy);
@@ -291,6 +297,33 @@ TEST(ImpliedMoves, AtmProxyAndUnusableIntervalsRemainVisible) {
   moves = implied_moves(m, v);
   EXPECT_TRUE(std::isnan(moves.sessions[0].points));
   EXPECT_EQ(moves.sessions[0].reason, "unusable_variance");
+}
+
+// Thursday evening before a monthly expiration: SPX's AM series stopped trading at the
+// close but stands in the chain until Friday's open. It has no quotes left to read a
+// variance from, which emptied Friday's move and every interval beside it.
+TEST(ImpliedMoves, AnAmSeriesPastItsLastTradeWithoutAVarianceIsLeftOut) {
+  UnderlyingMetrics m; VolatilityMetrics v;
+  m.as_of = md::new_york_to_utc({2026, 9, 17}, 20, 30);
+  add_expiry(m, v, {2026, 9, 18}, .0001, 9);
+  add_expiry(m, v, {2026, 9, 18}, .0004);
+  add_expiry(m, v, {2026, 9, 21}, .0012);
+  v.expiries[0].mfiv.variance = kNaN;
+  const std::vector<EventLabel> events{{{2026, 9, 21}, "News", "before_open"}};
+  auto moves = implied_moves(m, v, events);
+  ASSERT_EQ(moves.intervals.size(), 2u);
+  EXPECT_NEAR(moves.sessions[0].percent, 2, 1e-12);
+  EXPECT_NEAR(moves.sessions[1].percent, 100 * std::sqrt(.0008), 1e-12);
+  EXPECT_EQ(moves.intervals[0].reason, "");
+  EXPECT_NEAR(event_volatility(m, v, events)[0].percent, 2, 1e-12);
+  // With a variance of its own it stays, and so does one that still trades without one.
+  v.expiries[0].mfiv.variance = .0001 / m.slices[0].years;
+  EXPECT_EQ(implied_moves(m, v).intervals.size(), 3u);
+  v.expiries[0].mfiv.variance = kNaN;
+  m.as_of = md::new_york_to_utc({2026, 9, 17}, 12, 0);
+  moves = implied_moves(m, v);
+  ASSERT_EQ(moves.intervals.size(), 3u);
+  EXPECT_EQ(moves.intervals[0].reason, "unusable_variance");
 }
 
 // An expiry without MFIV is differenced on ATM at both ends, marked proxy. MFIV sits

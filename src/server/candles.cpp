@@ -309,19 +309,43 @@ std::vector<md::Bar> CandleStore::bars(const std::string& symbol, BarInterval in
   return out;
 }
 
+void CandleStore::set_splits(std::vector<trading::CorporateAction> splits) {
+  std::stable_sort(splits.begin(), splits.end(), [](const auto& a, const auto& b) { return b.ex_date < a.ex_date; });
+  const std::lock_guard lock(mutex_);
+  splits_ = std::move(splits);
+}
+
 std::vector<md::Bar> CandleStore::daily_history(const std::string& symbol) const {
   const std::lock_guard lock(mutex_);
   const auto found = series_.find(symbol);
   if (found == series_.end()) return {};
   // Charts can build a missing valid candle from minutes. Estimators retain the
   // official close-only row, so an absent vendor open is never filled in silently.
-  std::map<md::Timestamp, md::Bar> daily;
-  for (const auto& bar : sessions(found->second, options_.max_days)) daily[bar.start] = bar;
-  for (const auto& [start, bar] : found->second.days) daily[start] = bar;
+  struct Day { md::Bar bar; bool vendor = false; };
+  std::map<md::Timestamp, Day> daily;
+  for (const auto& bar : sessions(found->second, options_.max_days)) daily[bar.start] = {bar};
+  for (const auto& [start, bar] : found->second.days) daily[start] = {bar, true};
   while (daily.size() > options_.max_days) daily.erase(daily.begin());
+  for (const auto& split : splits_) {
+    if (split.symbol != symbol) continue;
+    const auto after = daily.lower_bound(md::new_york_to_utc(split.ex_date, 9, 30));
+    if (after == daily.end()) continue;  // nothing traded since to measure the older bars against
+    const double price = md::valid_bar(after->second.bar) ? after->second.bar.open : after->second.bar.close;
+    const double ratio = static_cast<double>(split.numerator) / static_cast<double>(split.denominator);
+    for (const bool vendor : {true, false}) {
+      const auto last = std::find_if(std::make_reverse_iterator(after), daily.rend(),
+                                     [&](const auto& day) { return day.second.vendor == vendor; });
+      if (last == daily.rend()) continue;
+      const double change = std::log(last->second.bar.close / price);
+      if (!(std::abs(change - std::log(ratio)) < std::abs(change))) continue;
+      for (auto it = daily.begin(); it != after; ++it)
+        if (it->second.vendor == vendor)
+          for (auto* value : {&it->second.bar.open, &it->second.bar.high, &it->second.bar.low, &it->second.bar.close}) *value /= ratio;
+    }
+  }
   std::vector<md::Bar> out;
   out.reserve(daily.size());
-  for (const auto& [start, bar] : daily) out.push_back(bar);
+  for (const auto& [start, day] : daily) out.push_back(day.bar);
   return out;
 }
 

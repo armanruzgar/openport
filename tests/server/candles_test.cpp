@@ -58,6 +58,45 @@ TEST(Candles, SamplesBuildMinuteBarsInMarketTime) {
   EXPECT_TRUE(store.bars("SPX", BarInterval::Minute, 0).empty());
 }
 
+TEST(Candles, DailyHistoryRestatesTheBarsBeforeAKnownSplitOnce) {
+  const std::vector<trading::CorporateAction> splits{{"SPY", {2026, 9, 24}, 2, 1}, {"QQQ", {2026, 9, 24}, 2, 1}};
+  const auto day = [](int date) { return ny(9, 30, 0, {2026, 9, date}); };
+  const std::vector<md::Bar> after{bar(day(24), 100.5, 102, 99, 101), bar(day(25), 101, 103, 100, 102)};
+  const auto closes = [](const CandleStore& store) {
+    std::vector<double> out;
+    for (const auto& row : store.daily_history("SPY")) out.push_back(row.close);
+    return out;
+  };
+  // A vendor that leaves its history in the old shares.
+  CandleStore raw;
+  raw.merge_days("SPY", {bar(day(21), 196, 200, 194, 198), bar(day(22), 0, 0, 0, 202), bar(day(23), 202, 204, 198, 200)});
+  raw.merge_days("SPY", after);
+  EXPECT_EQ(closes(raw), (std::vector<double>{198, 202, 200, 101, 102}));  // the split is not known yet
+  raw.set_splits(splits);
+  EXPECT_EQ(closes(raw), (std::vector<double>{99, 101, 100, 101, 102}));
+  EXPECT_EQ(raw.daily_history("SPY")[0], bar(day(21), 98, 100, 97, 99));
+  // One that restates it already is left alone, but not the session our samples built.
+  CandleStore restated;
+  restated.set_splits(splits);
+  restated.merge_days("SPY", {bar(day(21), 98, 100, 97, 99), bar(day(22), 100, 102, 98, 101)});
+  restated.sample("SPY", ny(10, 0, 0, {2026, 9, 23}), 199);
+  restated.sample("SPY", ny(15, 59, 0, {2026, 9, 23}), 200);
+  restated.merge_days("SPY", after);
+  EXPECT_EQ(closes(restated), (std::vector<double>{99, 101, 100, 101, 102}));
+  // Before the ex-date trades there is nothing to restate, and charts keep the traded prices.
+  CandleStore ahead;
+  ahead.set_splits(splits);
+  ahead.merge_days("SPY", {bar(day(22), 200, 204, 198, 202), bar(day(23), 202, 204, 198, 200)});
+  EXPECT_EQ(closes(ahead), (std::vector<double>{202, 200}));
+  EXPECT_EQ(raw.bars("SPY", BarInterval::Day, 5)[0].close, 198);
+  // A reverse split.
+  CandleStore reverse;
+  reverse.set_splits({{"SPY", {2026, 9, 24}, 1, 10}});
+  reverse.merge_days("SPY", {bar(day(23), 10, 10.2, 9.9, 10)});
+  reverse.merge_days("SPY", after);
+  EXPECT_EQ(closes(reverse), (std::vector<double>{100, 101, 102}));
+}
+
 TEST(Candles, OfficialMinutesReplaceSamplesAndLaterSamplesLeaveThemAlone) {
   CandleStore store;
   store.sample("SPX", ny(10, 0, 10), 100.0);

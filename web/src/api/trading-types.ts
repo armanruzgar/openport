@@ -665,6 +665,7 @@ export interface ShareTrade {
   gross: Money
   /** Dividends received (negative: paid while short) during the round trip; in net. Absent on older servers. */
   dividends?: Money
+  /** Stock-borrow fees charged while the shares were held short; in net. */
   fees: Money
   net: Money
   return: Num
@@ -1834,6 +1835,8 @@ export interface TailRisk {
   es99: Num
   /** Why var99 and es99 are null: they need 100 observations, 95% needs 20. */
   tail99_reason: string | null
+  /** Days whose move was left out: the price changed by a whole split ratio with no split declared. */
+  suspected_splits?: string[]
   first: string | null
   last: string | null
 }

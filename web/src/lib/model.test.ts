@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { americanApproximation, rateSourceHint } from "./model"
+import { americanApproximation, rateSourceHint, rateText } from "./model"
 
 describe("American approximation note", () => {
   it("prefers the selected expiry style over the summary and root heuristic", () => {
@@ -31,5 +31,15 @@ describe("rate provenance", () => {
     expect(rate()).toBe(rate("term"))
     expect(americanApproximation("SPY", true, "american", true)).toBe(false)
     expect(americanApproximation("SPY", true, "american", false)).toBe(true)
+  })
+  it("marks a fitted rate approximate once its standard error moves the decimals shown", () => {
+    const expiry = (rate_stderr?: number | null, rate_fitted = true) =>
+      ({ rate: 0.042, rate_fitted, rate_source: rate_fitted ? "parity" : "term", rate_stderr } as import("../api/types").Expiry)
+    expect(rateText(expiry(0.0065))).toBe("≈4.20% ±0.65")
+    expect(rateSourceHint(expiry(0.0065))).toContain("standard error is 0.65 points")
+    expect(rateText(expiry(0.0002))).toBe("4.20%")
+    expect(rateSourceHint(expiry(0.0002))).toBe("Fitted from put-call parity")
+    expect(rateText(expiry())).toBe("4.20%")
+    expect(rateText(expiry(null, false))).toBe("4.20%*")
   })
 })

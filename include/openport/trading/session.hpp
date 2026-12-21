@@ -157,9 +157,13 @@ struct TradingSnapshot {
   /// expired position at its mark and shares at their price.
   /// Derived from the books, so snapshot_json leaves it out.
   Money exit_equity;
+  bool revised_closes = true;  ///< Transient compatibility: false for replay drivers 1–13; never serialized.
 };
 /// What the plan's rules read of a published account (see PlanInputs).
 [[nodiscard]] PlanInputs plan_inputs(const TradingSnapshot& snapshot);
+/// What an end-of-day floor trails from if the day closed now: the equity, or the
+/// closed balance under a balance drawdown. Replay drivers 1–13 took the equity for both.
+[[nodiscard]] Money closing_measure(const TradingSnapshot& snapshot, const AccountRules& rules);
 /// Derived from journaled attempt fees and payout history; never changes the ledger.
 struct ProgramCosts {
   Money evaluation, reset, activation, payouts_received;
@@ -482,7 +486,11 @@ class TradingSession {
   void set_revised_margin_budget(bool revised);
   /// Preserve closing orders and account upkeep when verifying replay drivers 1–13: a
   /// resting close outliving a position that a rule, an exercise or an assignment
-  /// closed, and a share bracket's exits keeping their size after a partial sale.
+  /// closed, and a share bracket's exits keeping their size after a partial sale;
+  /// 20% of spot in every naked requirement, broad-based index options included;
+  /// a payout that fixes the floor at the starting balance capped by the floor it
+  /// lowers; tonight's floor projected from equity under a balance drawdown; and a
+  /// settlement's exercise fee missing from its round trip's P&L by Greek.
   void set_revised_closes(bool revised);
   /// Owner-thread fill context. Null retains legacy acceptance-only behavior.
   /// This supplies values, never a callback; checks journal the values they use.

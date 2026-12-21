@@ -38,7 +38,7 @@ bool consecutive(std::span<const md::Bar> bars) {
 }
 }  // namespace
 
-RealizedWindow realized_window(std::span<const md::Bar> bars, int sessions) {
+RealizedWindow realized_window(std::span<const md::Bar> bars, int sessions, bool check_splits) {
   RealizedWindow out;
   out.sessions = sessions;
   auto missing = [&](const std::string& reason) {
@@ -58,6 +58,10 @@ RealizedWindow realized_window(std::span<const md::Bar> bars, int sessions) {
     for (std::size_t i = 1; i < closes.size(); ++i) {
       if (!positive(closes[i].close) || !positive(closes[i - 1].close)) {
         out.close_to_close.reason = "invalid_close";
+        break;
+      }
+      if (check_splits && md::suspected_split(closes[i - 1], closes[i])) {
+        out.close_to_close.reason = "suspected_split";
         break;
       }
       returns.push_back(std::log(closes[i].close / closes[i - 1].close));
@@ -107,7 +111,7 @@ double percentile(std::span<const double> values, double probability) {
   return std::lerp(sorted[lower], sorted[upper], index - static_cast<double>(lower));
 }
 
-VolCone vol_cone(std::span<const md::Bar> bars, int sessions) {
+VolCone vol_cone(std::span<const md::Bar> bars, int sessions, bool check_splits) {
   VolCone out;
   out.sessions = sessions;
   if (sessions < 2) return out;
@@ -118,7 +122,8 @@ VolCone vol_cone(std::span<const md::Bar> bars, int sessions) {
   // Calendar validation is independent of the rolling window. Do it once per
   // return, then use prefix counts to reject any window spanning a missing day.
   for (std::size_t i = 0; i < bars.size(); ++i) {
-    if (i > 0 && positive(bars[i].close) && positive(bars[i - 1].close) && adjacent(bars[i - 1], bars[i]))
+    if (i > 0 && positive(bars[i].close) && positive(bars[i - 1].close) && adjacent(bars[i - 1], bars[i]) &&
+        !(check_splits && md::suspected_split(bars[i - 1], bars[i])))
       returns[i] = std::log(bars[i].close / bars[i - 1].close);
     invalid[i + 1] = invalid[i] + (std::isfinite(returns[i]) ? 0u : 1u);
   }
@@ -189,7 +194,7 @@ std::vector<IntradayRealized> intraday_realized(std::span<const md::Bar> minutes
 }
 
 RealizedMetrics realized_metrics(std::span<const md::Bar> days, std::span<const md::Bar> minutes,
-                                 md::Timestamp as_of) {
+                                 md::Timestamp as_of, bool check_splits) {
   std::map<md::Timestamp, md::Bar> complete;
   for (const auto& bar : days) {
     const auto date = md::new_york_time(bar.start).date;
@@ -202,8 +207,8 @@ RealizedMetrics realized_metrics(std::span<const md::Bar> days, std::span<const 
   RealizedMetrics out;
   if (!history.empty()) out.daily_as_of = md::format_date(md::new_york_time(history.back().start).date);
   for (const int window : kRealizedWindows) {
-    out.windows.push_back(realized_window(history, window));
-    out.cones.push_back(vol_cone(history, window));
+    out.windows.push_back(realized_window(history, window, check_splits));
+    out.cones.push_back(vol_cone(history, window, check_splits));
   }
   out.intraday = intraday_realized(minutes, as_of);
   for (const auto& value : out.intraday)

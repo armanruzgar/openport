@@ -72,9 +72,9 @@ MarginLeg margin(const std::string& symbol, Quantity quantity, std::string_view 
 }
 
 TEST(TradingMargin, SpreadsNeedTheirWidthAndBoundedGroupsTheirWorstLoss) {
-  // Naked: buy-back value plus 100 * max(20% of 5000 - 100 OTM, 10% of 4900) per contract.
-  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500")}), m("90500"));
-  EXPECT_EQ(margin_requirement({margin(P4900, -2, "1000")}), m("181000"));
+  // Naked: buy-back value plus 100 * max(15% of 5000 - 100 OTM, 10% of 4900) per contract.
+  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500")}), m("65500"));
+  EXPECT_EQ(margin_requirement({margin(P4900, -2, "1000")}), m("131000"));
   // A credit put spread holds its width; a debit spread nothing.
   EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(P4890, 1)}), m("1000"));
   EXPECT_EQ(margin_requirement({margin(P4900, 1), margin(P4890, -1, "400")}), m("0"));
@@ -83,9 +83,9 @@ TEST(TradingMargin, SpreadsNeedTheirWidthAndBoundedGroupsTheirWorstLoss) {
   // A long butterfly cannot lose more than its debit, which is paid.
   EXPECT_EQ(margin_requirement({margin(C5100, 1), margin(C5110, -2, "500"), margin(C5120, 1)}), m("0"));
   // A 1x2 ratio: one short covered, the other naked at half the buy-back value.
-  EXPECT_EQ(margin_requirement({margin(P4900, -2, "1000"), margin(P4890, 1)}), m("91500"));
+  EXPECT_EQ(margin_requirement({margin(P4900, -2, "1000"), margin(P4890, 1)}), m("66500"));
   // A strangle is unbounded above: it holds the greater naked requirement plus the other short's value.
-  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(C5100, -1, "300")}), m("90800"));
+  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(C5100, -1, "300")}), m("65800"));
   // A long that expires with its short or later covers it: diagonals hold the width, calendars nothing.
   EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(LATER, 1)}), m("1000"));
   EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(LATER_4900, 1)}), m("0"));
@@ -95,6 +95,20 @@ TEST(TradingMargin, SpreadsNeedTheirWidthAndBoundedGroupsTheirWorstLoss) {
   EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(P4890, 1), margin(C5100, -1, "300"), margin(C5110, 1),
                                 margin(LATER_4900, 1)}), m("1000"));
   EXPECT_EQ(margin_requirement({margin(P4890, 3), margin(C5100, 2)}), Money{});
+}
+TEST(TradingMargin, ReplayDriversBefore14HoldTwentyPercentOnBroadIndexes) {
+  MarginPolicy old;
+  old.index_rate = false;
+  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500")}, {}, old), m("90500"));
+  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(C5100, -1, "300")}, {}, old), m("90800"));
+  // What only holds its width or its worst loss is the same under either rate.
+  for (const auto& policy : {old, MarginPolicy{}}) {
+    EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(P4890, 1)}, {}, policy), m("1000"));
+    const auto parts = margin_breakdown({margin(P4900, -1, "500")}, {}, policy);
+    ASSERT_EQ(parts.size(), 1U);
+    EXPECT_EQ(parts[0].allocation, "exact");
+    EXPECT_EQ(parts[0].requirement, policy.index_rate ? m("65500") : m("90500"));
+  }
 }
 TEST(TradingMargin, PairingCoversEveryShortItCanAcrossExpiries) {
   const auto later = [](std::string_view strike) { return osi("SPXW261023P0" + std::string(strike) + "000"); };
@@ -132,22 +146,22 @@ TEST(TradingMargin, PairsExpiringTogetherHoldTheirCombinedWorstLoss) {
 
 TEST(TradingMargin, ShortStraddlesHoldTheGreaterSidePlusTheOthersValue) {
   const auto C5200 = osi("SPXW261022C05200000");
-  // Put 4900: 100 * max(1000 - 100, 490) = 90,000; call 5200: 100 * max(1000 - 200, 500) = 80,000.
-  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(C5200, -1, "300")}), m("90800"));
+  // Put 4900: 100 * max(750 - 100, 490) = 65,000; call 5200: 100 * max(750 - 200, 500) = 55,000.
+  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(C5200, -1, "300")}), m("65800"));
   // Two puts and one call: one straddle, and the other put naked.
-  EXPECT_EQ(margin_requirement({margin(P4900, -2, "1000"), margin(C5200, -1, "300")}), m("90800") + m("90500"));
+  EXPECT_EQ(margin_requirement({margin(P4900, -2, "1000"), margin(C5200, -1, "300")}), m("65800") + m("65500"));
   // Expiries need not match.
-  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(osi("SPXW261023C05200000"), -1, "300")}), m("90800"));
+  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(osi("SPXW261023C05200000"), -1, "300")}), m("65800"));
   // The greater requirement includes its own value: a later put worth 20,000 with
-  // 80,000 of naked requirement outweighs the call's 300 and 90,000, so the pair
-  // holds the put's 100,000 plus the call's 300, not both values on the call's 90,000.
-  EXPECT_EQ(margin_requirement({margin(osi("SPXW261120P04800000"), -1, "20000"), margin(C5100, -1, "300")}), m("100300"));
+  // 55,000 of naked requirement outweighs the call's 300 and 65,000, so the pair
+  // holds the put's 75,000 plus the call's 300, not both values on the call's 65,000.
+  EXPECT_EQ(margin_requirement({margin(osi("SPXW261120P04800000"), -1, "20000"), margin(C5100, -1, "300")}), m("75300"));
   // A naked call takes a put spread's short when the straddle holds less than the
-  // spread's width did: 90,000 plus both values, instead of 1,000 plus the naked call.
-  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(P4890, 1), margin(C5100, -1, "300")}), m("90800"));
+  // spread's width did: 65,000 plus both values, instead of 1,000 plus the naked call.
+  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(P4890, 1), margin(C5100, -1, "300")}), m("65800"));
   // Not when the spread holds less: a 2-point spread's 200 beats a straddle's 500 of put value.
   EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(osi("SPXW261022P04898000"), 1), margin(C5100, -1, "300")}),
-            m("200") + m("90300"));
+            m("200") + m("65300"));
   // A wide condor's verticals save less than a straddle would, but its wings
   // share one worst loss, which holds less again: one 500-point wing.
   const std::vector<MarginLeg> wide{margin(P4900, -1, "500"), margin(osi("SPXW261022P04400000"), 1),
@@ -155,7 +169,7 @@ TEST(TradingMargin, ShortStraddlesHoldTheGreaterSidePlusTheOthersValue) {
   EXPECT_EQ(margin_requirement(wide), m("50000"));
   // Underlyings never offset.
   EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(osi("XSP261022C00510000"), -1, "30")}),
-            m("90500") + m("30") + naked_requirement(*md::parse_osi("XSP261022C00510000"), 5000.0));
+            m("65500") + m("30") + naked_requirement(*md::parse_osi("XSP261022C00510000"), 5000.0));
 }
 TEST(TradingMargin, SharesCoverOptionsAndLongCallsProtectShortShares) {
   const auto spy = [](std::string_view compact, Quantity quantity, std::string_view value = "0") {
@@ -356,7 +370,7 @@ TEST(TradingMargin, CashAccountsSecurePutsAndPairOnlyWithShares) {
 TEST(TradingMargin, HouseMarginRaisesNakedAndShortSaleRequirements) {
   const MarginPolicy house{AccountType::Margin, 25, 0};
   // 25% on the naked part only: the buy-back value stays as it is.
-  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500")}, {}, house), m("500") + m("90000").prorate(125, 100));
+  EXPECT_EQ(margin_requirement({margin(P4900, -1, "500")}, {}, house), m("500") + m("65000").prorate(125, 100));
   // A spread's width is what it can lose, so the house adds nothing.
   EXPECT_EQ(margin_requirement({margin(P4900, -1, "500"), margin(P4890, 1)}, {}, house), m("1000"));
   // Short shares: their value plus the half raised by 25%.
@@ -618,19 +632,19 @@ TEST(TradingMultiLeg, PortfolioMarginAllowsAStraddleThatStrategyMarginCannotFund
 
 TEST(TradingMultiLeg, AShortStrangleHoldsItsGreaterSideUnderStrategyMargin) {
   Chain f;
-  auto c = config("95000");
+  auto c = config("70000");
   c.rules.buying_power = true;
   TradingSession s(c, f.time);
   f.define(s, {P4900, C5100});
   f.quote(s, {{P4900, "5.00", "5.20", -0.30}, {C5100, "3.00", "3.20", 0.25}});
-  // Both sides naked would need about 181,000; the greater side plus the other's value fits.
+  // Both sides naked would need about 131,000; the greater side plus the other's value fits.
   const auto result = s.submit(combo("strangle", {leg(P4900, Side::Sell), leg(C5100, Side::Sell)}, 1, {}), f.time);
   ASSERT_TRUE(result.decision.ok()) << result.decision.message;
   const auto snap = s.snapshot();
   ASSERT_EQ(snap->positions.size(), 2U);
   Money values;
   for (const auto& p : snap->positions) values = values + *p.mark * 100;
-  EXPECT_EQ(snap->buying_power.short_requirement, m("90000") + values);
+  EXPECT_EQ(snap->buying_power.short_requirement, m("65000") + values);
   EXPECT_GT(snap->buying_power.available, Money{});
   // The snapshot names what holds it: one straddle of both shorts.
   ASSERT_EQ(snap->margin.size(), 1U);
@@ -1057,7 +1071,7 @@ TEST(TradingAccountType, HouseAndVolShocksReachSessionBuyingPower) {
     EXPECT_TRUE(s.submit(single("short", C5100, Side::Sell), f.time).decision.ok());
     return s.snapshot()->buying_power.short_requirement;
   };
-  EXPECT_EQ(compare(MarginMode::Strategy, 25, 0), m("310") + m("90000").prorate(125, 100));
+  EXPECT_EQ(compare(MarginMode::Strategy, 25, 0), m("310") + m("65000").prorate(125, 100));
   const auto plain = compare(MarginMode::Portfolio, 0, 0);
   EXPECT_GT(compare(MarginMode::Portfolio, 0, 5), plain);
   EXPECT_EQ(compare(MarginMode::Portfolio, 25, 0), plain.prorate(125, 100));
@@ -1167,13 +1181,13 @@ TEST(TradingBuyingPower, ProtectionIsAllowedWhenBuyingPowerIsNegative) {
   Chain f;
   AccountRules rules;
   rules.buying_power = true;
-  auto c = config("100000", rules);
+  auto c = config("75000", rules);
   c.limits.max_daily_loss = m("1000000");
   TradingSession s(c, f.time);
   f.define(s, {P4900, P4890});
   f.quote(s, {{P4900, "5.00", "5.20", -0.30}, {P4890, "4.00", "4.20", -0.28}});
   ASSERT_TRUE(s.submit(single("naked", P4900, Side::Sell), f.time).decision.ok());
-  EXPECT_EQ(s.snapshot()->buying_power.available, m("9989.35"));  // 100499.35 - 510 - 90000
+  EXPECT_EQ(s.snapshot()->buying_power.available, m("9989.35"));  // 75499.35 - 510 - 65000
   // A sharp fall: the put is deep in the money and its naked requirement grows.
   ++f.observation;
   f.time += md::kNanosPerSecond;
@@ -1184,13 +1198,13 @@ TEST(TradingBuyingPower, ProtectionIsAllowedWhenBuyingPowerIsNegative) {
     valuations.push_back({symbol, f.time, -0.9, 0.001, 2.0, -0.1, 4800, 4810, 0.99,
                           md::years_between(f.time, md::parse_osi(symbol)->expiry_time()), 0.20, true});
   s.on_quotes(quotes, valuations, f.time);
-  EXPECT_EQ(s.snapshot()->buying_power.available, m("-7500.65"));  // 100499.35 - 12000 - 96000
+  EXPECT_EQ(s.snapshot()->buying_power.available, m("-8500.65"));  // 75499.35 - 12000 - 72000
   EXPECT_EQ(s.submit(single("more", P4890, Side::Sell, "114"), f.time).decision.code, Reason::BUYING_POWER);
   // Buying protection frees far more than it costs.
   const auto protect = s.submit(single("protect", P4890, Side::Buy), f.time);
   ASSERT_TRUE(protect.decision.ok()) << protect.decision.message;
   EXPECT_EQ(s.snapshot()->recent_orders.back().status, OrderStatus::Filled);
-  EXPECT_EQ(s.snapshot()->buying_power.available, m("87898.70"));  // 88898.70 - 1000
+  EXPECT_EQ(s.snapshot()->buying_power.available, m("62898.70"));  // 63898.70 - 1000
 }
 
 TEST(TradingMultiLeg, CalendarsHoldOnlyTheirDebit) {

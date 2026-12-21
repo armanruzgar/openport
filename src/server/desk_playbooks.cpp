@@ -68,7 +68,8 @@ void Desk::evaluate_playbooks(md::Timestamp driver_time, std::string_view only_a
         const auto volatility = cached_volatility(snapshot);
         result.term_ratio = volatility.ratio9_30;
         if (conditions.contains("vrp_min")) {
-          const auto realized = analytics::realized_metrics(days, {}, snapshot->as_of);
+          const auto realized = analytics::realized_metrics(days, {}, snapshot->as_of,
+              options_.revised_closes && !md::is_index_underlying(symbol));
           result.vrp = analytics::variance_risk_premium(volatility.mfiv[1], realized.windows[2].close_to_close.vol).spread;
         }
         if (conditions.contains("iv_rank")) {

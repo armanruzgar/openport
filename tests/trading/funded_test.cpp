@@ -149,7 +149,66 @@ TEST(TradingFunded, SizeScalingCountsResetRemovalsAndReviewForfeitsAsWithdrawals
   }
 }
 
+TEST(TradingFunded, AStartingBalancePayoutIsCappedAtTheFloorItLeavesNotTheOneItMoves) {
+  for (const bool revised : {true, false}) {
+    ScriptedMarket f;
+    auto rules = funded("250");
+    rules.lock_balance = {};
+    rules.payouts.caps = {};
+    rules.payouts.after_payout = PayoutFloor::StartingBalance;
+    TradingSession s(config(rules), f.time);
+    s.set_revised_closes(revised);
+    f.seed(s);
+    profit_day(s, f, "600");
+    next_day(s, f, {2026, 9, 23});
+    const auto before = s.snapshot();
+    ASSERT_EQ(before->equity, m("10600"));
+    const auto floor = before->evaluation.floor;
+    ASSERT_GT(floor, m("10350"));  // 250 below the peak
+    ASSERT_FALSE(before->evaluation.floor_locked);
+    // Half the profit is withdrawable, and the payout takes the trailing floor down with it.
+    // Replay drivers 1-13 held the payout above the floor as it stood.
+    const auto quote = payout_quote(*before, rules);
+    EXPECT_EQ(quote.withdrawable, m("300"));
+    EXPECT_EQ(quote.maximum, revised ? m("300") : m("10600") - floor - m("0.01"));
+    const auto paid = s.request_payout(m("300"), f.time).decision;
+    EXPECT_EQ(paid.ok(), revised) << paid.message;
+    if (revised) {
+      EXPECT_EQ(s.snapshot()->equity, m("10300"));
+      EXPECT_EQ(s.snapshot()->evaluation.floor, floor - m("300"));
+      EXPECT_EQ(s.snapshot()->evaluation.status, EvaluationStatus::Active);
+    }
+  }
+}
+
 #ifdef OPENPORT_APPS_DIR
+TEST(TradingFunded, EquitySamplesRatchetTomorrowsFloorOnTheClosedBalance) {
+  for (const bool revised : {true, false}) {
+    ScriptedMarket f;
+    AccountRules rules;
+    rules.max_drawdown = m("1000");
+    rules.drawdown_mode = DrawdownMode::EndOfDay;
+    rules.drawdown_basis = DrawdownBasis::Balance;
+    TradingSession s(config(rules), f.time);
+    s.set_revised_closes(revised);
+    f.seed(s);
+    ASSERT_TRUE(s.submit(f.market("held", 2), f.time).decision.ok());
+    quote(s, f, "7.00", "7.20");  // an open gain the closed balance does not hold
+    ASSERT_TRUE(s.submit(f.limit("part", 1, "7.50", Side::Sell, TimeInForce::Gtc), f.time).decision.ok());
+    const auto before = s.snapshot();
+    quote(s, f, "7.50", "7.70");
+    const auto after = s.snapshot();
+    ASSERT_GT(after->account.realised, before->account.realised);
+    const auto samples = server::fill_equity_samples(s, *before);
+    ASSERT_EQ(samples.size(), 2U);
+    const auto tomorrow = [&](const TradingSnapshot& at, Money equity) {
+      return evaluation_tomorrow_floor(after->evaluation, rules, revised ? plan_inputs(at).balance : equity);
+    };
+    EXPECT_EQ(samples[0].tomorrow_floor, tomorrow(*before, samples[0].equity));
+    EXPECT_EQ(samples[1].tomorrow_floor, tomorrow(*after, samples[1].equity));
+  }
+}
+
 // The equity samples the server records for each fill (src/server/equity.cpp).
 TEST(TradingFunded, FillEquitySamplesKeepTheFloorSizeScalingRaised) {
   ScriptedMarket f;

@@ -58,7 +58,8 @@ struct ExPostVrp {
   std::vector<ExPostPoint> points;
   std::vector<ExPostSummary> summaries;
 };
-/// Each starting close requires the following 21 consecutive completed sessions.
+/// Each starting close requires the following 21 consecutive completed sessions;
+/// `check_splits` is realized_window's.
 [[nodiscard]] ExPostVrp ex_post_vrp(std::span<const HistoricalIv> history,
-    std::span<const md::Bar> days, md::Timestamp as_of);
+    std::span<const md::Bar> days, md::Timestamp as_of, bool check_splits = true);
 }  // namespace openport::analytics

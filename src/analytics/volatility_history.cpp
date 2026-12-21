@@ -85,7 +85,8 @@ IvRank iv_rank(std::span<const HistoricalIv> history, double current, md::Timest
     if (usable(row.vol)) values.push_back({row.date, row.vol, row.source});
   return history_rank(values, usable(current) ? current : kNaN, as_of);
 }
-ExPostVrp ex_post_vrp(std::span<const HistoricalIv> history, std::span<const md::Bar> days, md::Timestamp as_of) {
+ExPostVrp ex_post_vrp(std::span<const HistoricalIv> history, std::span<const md::Bar> days, md::Timestamp as_of,
+                      bool check_splits) {
   ExPostVrp out;
   std::map<md::Date, std::size_t> index;
   for (std::size_t i = 0; i < days.size(); ++i) index[md::new_york_time(days[i].start).date] = i;
@@ -94,7 +95,7 @@ ExPostVrp ex_post_vrp(std::span<const HistoricalIv> history, std::span<const md:
     if (found == index.end() || found->second + 21 >= days.size() || !usable(iv.vol)) continue;
     const auto end = md::new_york_time(days[found->second + 21].start).date;
     if (!completed(end, as_of)) continue;
-    const auto rv = realized_window(days.subspan(found->second, 22), 21).close_to_close.vol;
+    const auto rv = realized_window(days.subspan(found->second, 22), 21, check_splits).close_to_close.vol;
     if (!usable(rv)) continue;
     out.points.push_back({iv.date, end, iv.vol, rv, (iv.vol * iv.vol - rv * rv) / 10000,
                           iv.vol - rv, iv.source});

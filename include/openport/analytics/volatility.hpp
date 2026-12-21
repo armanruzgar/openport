@@ -118,6 +118,10 @@ struct EventLabel {
 };
 [[nodiscard]] std::vector<EventLabel> parse_events(std::istream& input);
 [[nodiscard]] md::Date event_session(const EventLabel& event);
+/// Regular sessions between two instants, a part of one counting as the part of its
+/// hours: business time. A settlement at a session's 09:30 open counts that session,
+/// as the overnight before it does to an AM series.
+[[nodiscard]] double business_sessions(md::Timestamp from, md::Timestamp to);
 struct EventVolatility {
   EventLabel event;
   md::Date session;

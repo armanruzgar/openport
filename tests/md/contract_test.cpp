@@ -60,6 +60,11 @@ TEST(Contract, KnowsIndexUnderlyingsAndTheirRoots) {
   }
 }
 
+TEST(Contract, BroadIndexesAreTheIndexesOtherThanVolatility) {
+  for (const auto* symbol : {"SPX", "XSP", "NDX", "RUT", "DJX", "OEX"}) EXPECT_TRUE(openport::md::is_broad_index(symbol)) << symbol;
+  for (const auto* symbol : {"VIX", "SPY", "QQQ", "AAPL", ""}) EXPECT_FALSE(openport::md::is_broad_index(symbol)) << symbol;
+}
+
 TEST(Contract, OexAndXeoShareAnUnderlyingButKeepTheirExerciseStyles) {
   const auto oex = parse_osi("OEX261016C03000000");
   const auto xeo = parse_osi("XEO261016C03000000");

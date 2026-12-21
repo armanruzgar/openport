@@ -1581,8 +1581,10 @@ contracts and shares traded today and no longer held under `closed` (`symbol`,
 to the account's parts after a close.
 
 Each round trip also keeps its own parts over its whole life, across days: the
-stretches it was held for and the costs of its fills, the open stretch to the marks
-now included, which add up to its P&L (realised less fees, plus the rest at its mark).
+stretches it was held for and the costs of its fills and of its settlement, the open
+stretch to the marks now included, which add up to its P&L (realised less fees, plus the
+rest at its mark). Runs recorded with drivers 1–13 leave a settlement's exercise fee out
+of the round trip's parts, though not out of the day's.
 A reversing fill books its closing part to the round trip it ends and the rest to the
 one it opens. Trades and share trades carry them as `attribution`; a round trip open
 from before an upgrade has none (null). Stretches, finished parts and each round
@@ -1953,10 +1955,17 @@ Touch probability is a model estimate from the driftless log-return reflection f
 probability, where `sigma²` is the market's implied variance to that trading day's
 regular close: the nearest expiry's at-the-money IV² times its time to settlement (the
 calendar time the IV was solved on), of which today's session takes its share in
-regular-session time. A 0DTE expiry gives today's variance directly; a Friday expiry
+regular sessions. A 0DTE expiry gives today's variance directly; a Friday expiry
 seen on Wednesday morning gives today about 5.5 of its 18.5 remaining session hours.
 Calendar time would spread that variance over nights and weekends and understate the
-hours left today several times over. After the close the probability is zero; without
+hours left today several times over. An AM settlement's last night counts as a session of
+its own, as in the [implied session moves](volatility.md#implied-session-moves-and-events):
+five minutes before Tuesday's close, a VIX expiry settling on Wednesday's open gives today
+about 1% of its variance. An expiry that settles before regular trading resumes says
+nothing of the coming session and is passed over for a later one; with no later one the
+probability is null. Alerts on `floor_touch_probability` read the same number; in runs
+recorded with drivers 1–13 they keep the share in regular hours alone, of the nearest
+expiry whatever it is. After the close the probability is zero; without
 an IV it is null. These are simulated scenarios and
 model estimates, not observed market outcomes. Dashboard, Risk and both ticket
 previews label them accordingly. Tickets debounce previews, offer **Size to floor**,
@@ -2003,7 +2012,9 @@ the last available balance and marks for all its days, without intra-interval
 compounding; repeated rollover cannot post twice. Zero-cent accrual is omitted.
 Complete marked equity is required, as for dividend rollover. Cash and realised
 P&L change, and the amount appears in the account's Greek P&L **other** bucket;
-borrow charges also appear under the stock's attribution. Financing counts toward
+borrow charges also appear under the stock's attribution, and in `/api/trades` and
+`/api/portfolio` as the `fees` of the short share round trip held into the rollover that
+charged them, taken from its net and return. Financing counts toward
 equity and daily loss, including evaluations; it does **not** move the opening
 daily-loss base. Normal peak-based loss rules can still ratchet on higher equity.
 
@@ -2103,7 +2114,7 @@ in words, and `actual` and `limit` numbers whose meaning depends on the code:
 | `SOFT_FLOOR` | Equity is at or below the soft floor, which latches at once, closes positions and refuses opening orders; lower settings wait until rollover or an account reset applies them | Equity and the soft floor |
 | `SOFT_FLOOR_UNUSED` | Informational: a percent soft floor is set on a plan without a drawdown floor, where it does nothing; use an absolute floor instead | No numeric threshold |
 | `SOFT_FLOOR_ROLLOVER` | At rollover the soft floor would be at or above today's equity: pending guardrails apply, and a percent soft floor follows a ratcheted plan floor | Equity and that soft floor |
-| `FLOOR_RATCHET` | An active end-of-day drawdown floor that tonight's close at today's equity would raise (and lock, at a lock balance) | The floor tomorrow and today |
+| `FLOOR_RATCHET` | An active end-of-day drawdown floor that tonight's close at today's equity (the closed balance, under a balance drawdown) would raise (and lock, at a lock balance) | The floor tomorrow and today |
 | `EXPIRY_DELIVERY` | An American equity or ETF option expiring today a cent or more in the money, without a do-not-exercise instruction: held into expiry it is exercised or assigned and delivers shares, together the strike. Before an account's pre-expiry cutoff, names that time and the market close; only contracts still held because a close cannot fill are delivered | Buying power once every option expiring in the money today has delivered at today's price, and zero; `warning` whenever projected buying power is negative, including before the cutoff; otherwise `info` |
 | `EARLY_ASSIGNMENT` | A short American equity or ETF option the rollover may assign (about half of it, as described under early assignment): marked below its exercise value, or a call with less time value than what a dividend going ex within a week and before its expiry pays on what one unit delivers (after the splits the rollover applies by then); `warning` for tonight's rollover | The mark and the exercise value, or the time value and the dividend a unit |
 | `UNDERLYING_NOT_CARRIED` | Listed first: the account has a position, shares, an open order, an order trigger or an alert on an underlying this server does not carry, such as one added while it ran and gone after a restart. Nothing marks, fills or fires it until the server carries it again. Live accounts only | No numeric threshold |
@@ -2130,7 +2141,8 @@ the Journal filters across versions.
 `GET /api/account/pass-odds` resamples recorded equity days through the same plan
 arithmetic as the reducer. It requires ten completed days with intraday extrema:
 with fewer, without an evaluation rule or without complete current marks it returns
-422 `PASS_ODDS_UNAVAILABLE` with the reason.
+422 `PASS_ODDS_UNAVAILABLE` with the reason. A floor that a payout fixed (`after_payout`
+`starting_balance`, or `reset` on a static floor) stays fixed in the projection.
 It is an estimate from past results, not a prediction. Per-playbook sampling excludes
 days whose account equity cannot be attributed exclusively to that setup.
 
@@ -2138,7 +2150,7 @@ days whose account equity cannot be attributed exclusively to that setup.
 the account's program. The steps are the account's preset and those its passes unlock
 (a two-step challenge, its verification, its funded step). Each evaluation step's
 single-attempt pass odds come from a fresh attempt at its rules on the same recorded days
-and seed; its eventual odds allow its `max_resets` (unlimited counts 100 attempts); its
+and seed, whose time limit and inactivity window start on the projection's first day; its eventual odds allow its `max_resets` (unlimited counts 100 attempts); its
 expected cost is its purchase fee (the first step) or activation fee, plus its reset fee
 times the expected resets. The funded step costs its activation fee and is worth its first
 payout: the trader's share of the first cap (or the minimum without caps), with odds from
@@ -2278,7 +2290,10 @@ portfolio margin, below, takes it from equity instead.
 With the default `margin: "strategy"`, a naked short option holds its buy-back
 value (last mark, or its entry credit without one) plus the naked requirement
 `100 * max(20% of spot - OTM amount, 10% of spot for calls or of strike for puts)`,
-with the strike standing in for a missing spot. `margin_requirement` nets spreads,
+with the strike standing in for a missing spot. On a broad-based index (SPX, XSP, NDX,
+XND, RUT, MRUT, DJX, OEX and their other roots) 15% replaces the 20%, as in FINRA Rule
+4210(f)(2); VIX, a volatility index, keeps 20%, and so do ETFs such as SPY. Runs
+recorded with drivers 1–13 keep 20% throughout. `margin_requirement` nets spreads,
 shares and straddles. A short pairs with a long of the same type on the same underlying
 that expires with it or later, as a vertical: a put long below or a call long above its
 short costs the width, one at or beyond it nothing, no pair costs more than naked, and
@@ -2395,7 +2410,8 @@ like other changed order checks.
 `house_margin_percent` adds a broker's house requirement on top of Reg T: under
 strategy margin, each naked short's requirement beyond its buy-back value and each
 short sale's margin beyond the shares' value rise by that percentage (25 makes an
-at-the-money naked short hold 25% of spot, and short shares 162.5% of their value), while spreads,
+at-the-money naked short hold 25% of spot, 18.75% on a broad-based index, and short shares
+162.5% of their value), while spreads,
 covered positions and worst losses, which hold only what they can lose, stay as they
 are; under portfolio margin, each underlying's requirement rises by it. `pm_vol_shock`
 widens the portfolio-margin scan to implied volatility up and down by that many points
@@ -2841,7 +2857,8 @@ listing the legs of the trades over the cap.
 floor's peak follows, and the floor is checked against, the closed balance (cash plus the
 positions' cost: realised P&L after fees) instead of fully marked equity; an end-of-day
 ratchet uses the day's last closed balance (`evaluation.day_close_balance`, kept only
-under this basis). Open losses then never touch the floor until closed, which is why such
+under this basis), and so do the `FLOOR_RATCHET` warning and the equity samples'
+`tomorrow_floor`, except in runs recorded with drivers 1–13. Open losses then never touch the floor until closed, which is why such
 plans usually add an open-loss cap. The daily loss limit, risk room displays and breach
 estimates keep their own bases. Set it per phase: a two-step program's evaluation can
 trail equity while its funded step measures the balance.
@@ -2881,8 +2898,12 @@ finished day as its open, its recorded low and high in timestamp order and its c
 then the day in progress to the current marks, through the same `evaluate_plan` the
 reducer runs. Each set starts at its own starting balance and moves by the recorded
 dollar P&L, everything payouts took out added back (the amounts, forfeited profit and
-reset removals); the closed balance moves by each day's realised P&L
-at its close, so a balance target counts only at a close. Days count as trading days with
+reset removals) and a practice account's deposits and withdrawals and the capital
+account-size growth credited left out, on the days before each as on those after; the
+closed balance moves by each day's realised P&L
+at its close, so a balance target counts only at a close. A set with `size_scaling` takes
+its own reviews on the recorded days and payouts and grows as the account would; the
+account's own set starts from the size and rules it began with. Days count as trading days with
 recorded executions or, where the account did not count them, realised P&L. The attempt's
 closed whole trades count toward trade objectives from when they closed, and
 `MICROSCALPING` reads each closed option and share round trip on its own, as the live
@@ -2891,8 +2912,9 @@ is still open. `inactivity_days` runs from the attempt's own executions (fills o
 trader's orders and share trades, not the account's rule closes) on earlier trading
 dates: as on the account, where the calendar is checked before a command executes, a
 trade on the first day past the window comes too late to keep it. Nothing is
-re-executed: a lock ends that day at its level and later days move from there, and rules
-on orders, positions or the clock (open-loss and minute-volume caps, contract and trade
+re-executed: a lock ends that day flat at its level, closed balance and equity alike, and later
+days move both from there, without the open P&L the account itself carried past the lock.
+Rules on orders, positions or the clock (open-loss and minute-volume caps, contract and trade
 risk caps, strategies, hold times, instruments and hours, flat time and holding rules,
 and the payout rules `payout_review`, `after_payout` and `reset_percent`) are listed per
 set in `not_replayed`. Each set reports `status`, `code`, `message`, the
@@ -3229,7 +3251,9 @@ working share orders (`PAYOUT_NOT_ELIGIBLE`), the qualifying days (`PAYOUT_NOT_E
 limit), payout consistency (`PAYOUT_NOT_ELIGIBLE`, actual best-day share in percent,
 null when cycle profit is nonpositive, and limit percent), and a maximum of at least the minimum (`PAYOUT_NOT_ELIGIBLE`). The maximum is
 `min(withdrawable, cap)`; with a locked floor it also leaves equity at least a cent
-above the floor. While the buffer applies, the maximum is also capped at
+above the floor, and with `after_payout: starting_balance` at least a cent above the
+starting balance (an unlocked floor moves down with the payout before it is fixed there;
+runs recorded with drivers 1–13 also held it to the floor as it stood). While the buffer applies, the maximum is also capped at
 `equity - (starting_balance + buffer)`, rounded down to whole cents and clamped at
 zero. Equality with that buffer balance is allowed; withdrawing anything requires
 exceeding it. `buffer_balance` reports that balance, or null when disabled or past
@@ -3827,7 +3851,11 @@ A missing, stale, invalid or unsettled valuation makes the whole result null.
 Historical simulation uses at most 252 stored completed daily closes **per held
 underlying**, without substituting betas or other indexes. It aligns both dates
 of each return, rejects missing trading sessions, excludes today's partial bar
-and future rows, and requires at least 20 aligned returns (at most 251). Each
+and future rows, and requires at least 20 aligned returns (at most 251). Closes
+before a split in `--corporate-actions` are restated in the shares after it
+([splits and daily history](volatility.md#splits)); a day whose price changed by a whole
+split ratio with none declared is left out and listed in `suspected_splits`, and the
+terminal says so, because if it was a real loss the figures understate it. Each
 joint spot move is applied to today's held book, using the same Black-76 repricer
 with one calendar day of decay and shrinking carry. Sticky strike holds IV
 constant. The ATM variant additionally requires observed 30-day ATM IV at both
@@ -3984,7 +4012,8 @@ level is given.
 Betas come from the first source that has one: 1 for the benchmark itself, the
 request's `betas`, 1 for the same index (SPX, SPXW, XSP and SPY; NDX, NDXP, XND and
 QQQ; RUT, RUTW and IWM), the slope of the underlying's daily log returns on the
-benchmark's over at most the last 252 completed closes (at least 20 paired), and
+benchmark's over at most the last 252 completed closes (at least 20 paired; a return over
+an undeclared [split](volatility.md#splits) is left out), and
 the same over 5-minute closes within each session (at least 30). Each `betas` row
 gives its source, the returns it used, the correlation, and the underlying's dollar
 delta with its beta-weighted dollar delta; `weighted_dollar_delta` sums them, and
@@ -4950,7 +4979,7 @@ focus at the top of the ticket.
 | `GET /api/settlements` | Settlement references, cash, gross realised P&L, fee and nullable provenance, newest first across attempts; read scope |
 | `POST /api/settlements` | Canonical `symbol` and decimal-string `value` for an expired AM position, or a PM one whose closing print never arrived (its `settle_by` is `manual`); returns version and `position_closed` |
 | `GET /api/account` | Rules (including `phase`, `lock_balance`, `lock_at_start`, `profit_basis`, the daily loss limit, consistency, minimum days, `day_end` and `payouts`), personal guardrails and progress, `breach`, evaluation (attempt, status, starting balance, equity, `balance`, `scaling` (null or limit/held/closed-balance profit/next step), `size_scaling` (null or current/original/max/next size, periodic review progress and history), `marked`, profit, peak, floor, `floor_locked`, drawdown buffer, target equity/remaining (`0.00` once passed, though liquidating at the bid can leave equity just below the target; on the balance basis, measured on the balance), decision and `decision_code`, current day, finished `days[]` with `realised`, `qualifying`, `attribution`, equity low/high with times, `profit`, `profitable`, `executions` and `locked`, attempt closest-floor distance/time, `qualifying_days`, `cycle_started`, `payouts[]`, `objectives[]` (code, met, actual, required, message), `trading_days`, `profitable_days`, `best_day`, `best_trade`, `closed_trades`, `short_profit`, `consistency_target`, `daily_loss` (limit, basis, action, reference, level, room), `day_lock` and `day_locked_at`, `exit_equity` and `exit_cost`, and once a decided attempt is flat `liquidated_equity` and `liquidation_cost`), buying power, `payout` (the next payout's standing from `payout_quote`: `eligible`, `blocked`, number, flat/active, qualifying and required days, profit, withdrawable, cap, maximum, minimum, trader share and percentages, `consistency_percent`, `cycle_profit`, `best_day`, `consistency_needed` and `buffer_balance`; null outside the funded phase) and earlier `attempts[]` (including phase-bearing rules and starting fees); `next_plans` lists the current pass's unlocked preset IDs, and `costs` reports lifetime fees, reset allowance, trader payouts and net; absent rules give null floor/target |
-| `GET /api/trades?status=open\|closed\|all&attempt=current\|all&from=&to=` | Optional inclusive `from`/`to` (New York dates or UTC instants) keep the round trips and whole trades closed within them, or opened within them while open (as the trades CSV keeps its rows), the share fills and dividends recorded within them and the notes of the days they cover. Round trips, newest first: direction, status, opened/closed/duration, quantities, average open/close, cost (entry premium), gross, fees, net, `return` (net / cost, closed only), mark/unrealised while open, `closure` (`settlement` at expiry, `exercise` for an early exercise, `assignment` for an early assignment, `abandon` for an abandoned long, `reset`, or null when fills closed it or it is open), `closures` (every closure that took contracts out of it without a fill, oldest first, a partial early exercise or assignment included: `kind`, `quantity`, `price` per unit, total `fee` and `time`; the Journal lists each as a row beside the fills), fill IDs, attempt, and the trader's `note` (`""` for none) and `tags`, `entry_context`, `exit_context`, `review`, `strategy_id`, `strategy_review`, the whole trade it is in, `group`, and `buying_power`, `return_on_buying_power`, `strategy_buying_power` and `strategy_return_on_buying_power` (see [trade review](#trade-review)); `groups` lists the [whole trades](#whole-trades) with more than one entry. `day_notes` holds the account's daily plans and reviews. Defaults: all statuses of the current attempt. `stock_fills` lists every change in shares (`id`, `symbol`, signed `shares`, `price`, `time`, `source`, `option`, `buying_power_after`) and `dividends` every dividend paid (`symbol`, `ex_date`, `per_share`, signed `shares`, `amount`, `time`), oldest first, which the terminal announces when new. `buying_power_after` is the exact buying power immediately after automatic delivery on plans enforcing buying power; it is null for older records, other share fills and plans without that check. `share_trades` lists the shares' round trips the same way (`kind: "shares"`, `id` `s` + the opening stock fill, `attempt` the one that stock fill is in, shares instead of contracts, no fees), with `opened_by`/`closed_by` (`expiry_exercise`, `assignment`, `early_exercise`, `trade`, `rule` or `reset`) and the `option`/`closing_option` that delivered them |
+| `GET /api/trades?status=open\|closed\|all&attempt=current\|all&from=&to=` | Optional inclusive `from`/`to` (New York dates or UTC instants) keep the round trips and whole trades closed within them, or opened within them while open (as the trades CSV keeps its rows), the share fills and dividends recorded within them and the notes of the days they cover. Round trips, newest first: direction, status, opened/closed/duration, quantities, average open/close, cost (entry premium), gross, fees, net, `return` (net / cost, closed only), mark/unrealised while open, `closure` (`settlement` at expiry, `exercise` for an early exercise, `assignment` for an early assignment, `abandon` for an abandoned long, `reset`, or null when fills closed it or it is open), `closures` (every closure that took contracts out of it without a fill, oldest first, a partial early exercise or assignment included: `kind`, `quantity`, `price` per unit, total `fee` and `time`; the Journal lists each as a row beside the fills), fill IDs, attempt, and the trader's `note` (`""` for none) and `tags`, `entry_context`, `exit_context`, `review`, `strategy_id`, `strategy_review`, the whole trade it is in, `group`, and `buying_power`, `return_on_buying_power`, `strategy_buying_power` and `strategy_return_on_buying_power` (see [trade review](#trade-review)); `groups` lists the [whole trades](#whole-trades) with more than one entry. `day_notes` holds the account's daily plans and reviews. Defaults: all statuses of the current attempt. `stock_fills` lists every change in shares (`id`, `symbol`, signed `shares`, `price`, `time`, `source`, `option`, `buying_power_after`) and `dividends` every dividend paid (`symbol`, `ex_date`, `per_share`, signed `shares`, `amount`, `time`), oldest first, which the terminal announces when new. `buying_power_after` is the exact buying power immediately after automatic delivery on plans enforcing buying power; it is null for older records, other share fills and plans without that check. `share_trades` lists the shares' round trips the same way (`kind: "shares"`, `id` `s` + the opening stock fill, `attempt` the one that stock fill is in, shares instead of contracts, no commissions: `fees` are the stock-borrow fees charged while it was short), with `opened_by`/`closed_by` (`expiry_exercise`, `assignment`, `early_exercise`, `trade`, `rule` or `reset`) and the `option`/`closing_option` that delivered them |
 | `POST /api/trades/group`, `POST /api/trades/ungroup` | `trades`, round trips by trade ID: join their trades into one (a closed round trip can name a whole trade still holding an open one), or take each listed open round trip out of its trade (see [whole trades](#whole-trades)). Returns version and `groups`, the trade each named round trip is in now; `UNKNOWN_TRADE` (404), `INVALID_GROUP` (422) |
 | `GET /api/alerts` | Version and the account's `alerts`, oldest first: `id`, `label`, `scope`, `metric`, `symbol`, `legs`, `direction`, `level`, `repeat`, `created_at`, `actor`, `armed` (waiting for its condition), `fired` (times), `fired_at` and `value` (when and at what it last fired) |
 | `POST /api/alerts` | `scope`, `metric`, `direction` and decimal-string `level`, with `symbol` or `legs` as the scope needs and optional `label` (100 bytes) and `repeat`; 201 returns version and the alert (see [account alerts](#account-alerts)). Malformed terms are 400; an unregistered contract `UNKNOWN_CONTRACT` (404); a 101st alert `INVALID_ALERT` (422) |

@@ -13,10 +13,11 @@ import { SviTable } from "../components/SviTable"
 import { SabrTable } from "../components/SabrTable"
 import { NotUpdating } from "../components/NotUpdating"
 import { Empty, Panel, Segmented } from "../components/ui"
-import { days, expiryLabel, fixed, isNum, pct, price, vol } from "../lib/format"
+import { days, expiryLabel, fixed, isNum, price, vol } from "../lib/format"
 import { comparisonLabels, comparisonSeries, smileSeries, type SmileMode } from "../lib/svi"
 import { matchingPayload } from "../lib/payload"
 import { errorText, marketDataError } from "../lib/errors"
+import { rateSourceHint, rateText } from "../lib/model"
 
 // Natural tenors, placed on the square-root time axis.
 const tenorTicks = [7, 30, 91, 182, 365, 730, 1826].map(Math.sqrt)
@@ -172,10 +173,7 @@ export function SmileView({ symbol }: { symbol: string }) {
                     <td className="py-0.5">{expiryLabel(e.id, true)}</td>
                     <td className="py-0.5 text-right">{days(e.days)}</td>
                     <td className="py-0.5 text-right">{price(e.forward)}</td>
-                    <td className="py-0.5 text-right" title={e.rate_fitted ? "fitted" : "borrowed from longer expiries"}>
-                      {pct(e.rate, 2)}
-                      {e.rate_fitted ? "" : "*"}
-                    </td>
+                    <td className="py-0.5 text-right" title={rateSourceHint(e)}>{rateText(e)}</td>
                     <td className="py-0.5 text-right">{vol(e.atm_iv)}</td>
                   </tr>
                 ))}

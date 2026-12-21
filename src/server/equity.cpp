@@ -80,12 +80,16 @@ std::vector<EquitySample> fill_equity_samples(const trading::TradingSession& ses
   const auto after = session.snapshot();
   if (after->journal_failed || after->evaluation.attempt != before.evaluation.attempt) return {};
   const auto& rules = session.config().rules;
-  const auto sample = [&](md::Timestamp time, const trading::Evaluation& e, Money value) {
+  // Tomorrow's floor trails the closed balance under a balance drawdown: a mark before
+  // the fills has the balance they started from.
+  const auto sample = [&](md::Timestamp time, const trading::Evaluation& e, Money value, bool filled = true) {
     EquitySample result;
     result.time = time; result.attempt = e.attempt; result.equity = value; result.peak = e.peak;
     if (rules.max_drawdown > Money{}) {
       result.floor = e.floor;
-      if (rules.drawdown_mode == trading::DrawdownMode::EndOfDay) result.tomorrow_floor = trading::evaluation_tomorrow_floor(e, rules, value);
+      if (rules.drawdown_mode == trading::DrawdownMode::EndOfDay) result.tomorrow_floor = trading::evaluation_tomorrow_floor(e, rules,
+          rules.drawdown_basis == trading::DrawdownBasis::Balance && after->revised_closes
+              ? trading::plan_inputs(filled ? *after : before).balance : value);
     }
     if (rules.profit_target > Money{}) result.target = e.starting_balance + rules.profit_target;
     return result;
@@ -139,7 +143,7 @@ std::vector<EquitySample> fill_equity_samples(const trading::TradingSession& ses
   std::vector<EquitySample> result;
   // A quote can mark a new high, or decide the attempt, and execute in the same
   // transaction: keep that mark before subtracting the committed fills' spread and fees.
-  if (first < after->recent_fills.size()) result.push_back(sample(after->recent_fills[first].time, state, equity));
+  if (first < after->recent_fills.size()) result.push_back(sample(after->recent_fills[first].time, state, equity, false));
   for (auto i = first; i < after->recent_fills.size();) {
     auto end = i + 1;
     const auto& fill = after->recent_fills[i];

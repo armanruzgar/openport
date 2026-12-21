@@ -206,7 +206,9 @@ where the new attempt's stock fills start, driver 13 the exact margin
 allocation's work budget: a few milliseconds' work, its exact checks counted with its
 pivots, and driver 14 closing orders: those a rule, an exercise or an assignment leaves
 without a position, share brackets after a partial sale, EXTO orders with no session
-left, and accounts that recover from a batch they could not apply. Older drivers
+left, and accounts that recover from a batch they could not apply, with broad-based
+index margin at 15%, payout caps, floor projections under a balance drawdown,
+settlement fee attribution and split-adjusted history for playbooks. Older drivers
 retain their original reducer behavior. The start input records `"driver": 14`: batches of whole market instants, with each
 underlying's quotes offered at the market time its own snapshot arrived; a new
 trading date's first batch rolling each account over on the finished day's closing

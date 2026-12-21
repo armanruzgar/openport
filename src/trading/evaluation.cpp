@@ -2,6 +2,7 @@
 #include "openport/trading/events.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <random>
 #include <stdexcept>
 
@@ -52,6 +53,42 @@ Money size_scaling_increase(const Evaluation& e, const SizeScaling& rule) {
   const auto step = Money::from_micros(static_cast<std::int64_t>(
       static_cast<Wide>(e.size_scaling->original.micros()) * rule.increase_percent / 100));
   return std::min(step, rule.max_balance - e.starting_balance);
+}
+Money review_size(Evaluation& e, AccountRules& rules, md::Date next_day, Money balance, std::uint64_t payouts) {
+  if (!rules.size_scaling || !e.size_scaling) return {};
+  auto& period = *e.size_scaling;
+  const auto& rule = *rules.size_scaling;
+  if (++period.period_days < static_cast<std::uint64_t>(rule.days)) return {};
+  Money increase;
+  if (e.status == EvaluationStatus::Active && e.starting_balance < rule.max_balance &&
+      size_scaling_profit(e, balance) >= size_scaling_required(e, rule) &&
+      payouts - period.payouts_at_start >= static_cast<std::uint64_t>(rule.payouts)) {
+    increase = size_scaling_increase(e, rule);
+    if (increase > Money{}) {
+      const auto old = e.starting_balance;
+      e.starting_balance = old + increase;
+      e.peak = e.peak + increase;
+      if (rules.max_drawdown > Money{}) e.floor = e.floor + increase;
+      if (rules.lock_balance > Money{}) rules.lock_balance = rules.lock_balance + increase;
+      const auto scale_loss = [&](Money original) {
+        __extension__ using Wide = __int128;
+        const Wide cents = static_cast<Wide>(original.micros()) * e.starting_balance.micros() /
+            period.original.micros() / 10'000;
+        if (cents > std::numeric_limits<std::int64_t>::max() / 10'000)
+          throw TradingError(Reason::ARITHMETIC_OVERFLOW, "Scaled loss limit overflow");
+        return Money::from_micros(static_cast<std::int64_t>(cents) * 10'000);
+      };
+      rules.max_drawdown = scale_loss(period.original_max_drawdown);
+      rules.daily_loss_limit = scale_loss(period.original_daily_loss_limit);
+      period.history.push_back({next_day, old, e.starting_balance});
+    }
+  }
+  period.period_started = next_day;
+  period.period_days = 0;
+  period.period_balance = balance + increase;
+  period.period_size = e.starting_balance;
+  period.payouts_at_start = payouts;
+  return increase;
 }
 
 namespace {
@@ -465,8 +502,10 @@ PassOdds pass_odds(const Evaluation& current, const AccountRules& rules, Money e
   // observation, and assumes an execution on every simulated day. Whole-trade
   // counts, best trade and short-round-trip profit remain fixed: no new closed
   // trades are invented by a sampled equity path.
+  // An empty payout keeps a floor the last payout fixed where it is; the amounts
+  // paid are left out, as the projected profit is what is left in the account.
   auto initial = current;
-  initial.payouts.clear();
+  if (!initial.payouts.empty()) initial.payouts = {Payout{}};
   const auto counted = needs_days(rules);
   const auto close_day = [&](Evaluation& e, DayStats& stats, Money close) {
     e.day_close_equity = close;
@@ -541,8 +580,9 @@ PassOdds pass_odds(const Evaluation& current, const AccountRules& rules, Money e
   return result;
 }
 RuleReplay replay_rules(const Evaluation& recorded, const PlanInputs& now, const ReplayActivity& activity,
-    Money starting_balance, const AccountRules& rules) {
+    Money starting_balance, const AccountRules& set) {
   RuleReplay result;
+  auto rules = set;  // Account-size growth raises its loss amounts, as it does the account's.
   Evaluation e;
   e.attempt = recorded.attempt;
   e.started = recorded.started;
@@ -552,10 +592,16 @@ RuleReplay replay_rules(const Evaluation& recorded, const PlanInputs& now, const
   e.day_open_equity = e.day_close_equity = starting_balance;
   if (rules.drawdown_basis == DrawdownBasis::Balance) e.day_close_balance = starting_balance;
   e.cycle_started = recorded.started;
+  if (rules.size_scaling)
+    e.size_scaling = SizeScalingProgress{starting_balance, rules.max_drawdown, rules.daily_loss_limit,
+        recorded.days.empty() ? recorded.day : recorded.days.front().day, 0, starting_balance, starting_balance, 0, {}};
   // The rule set moves by the recorded dollar P&L, withdrawals added back, from its
   // own starting balance; a lock flattens it, so later days move from the lock's level.
-  Money shift = starting_balance - recorded.starting_balance;
-  Money realised_total;
+  Money shift;
+  Money realised_total, recorded_realised;
+  // Open P&L the recorded account carried past the set's last lock, which flattened
+  // the set: what the account later realises of it is none of the set's.
+  Money carried;
   std::size_t next_trade = 0, next_trip = 0;
   const auto by_close = [](const ReplayTrade& a, const ReplayTrade& b) { return a.closed < b.closed; };
   std::vector<ReplayTrade> sorted = activity.trades, trips = activity.round_trips;
@@ -610,15 +656,25 @@ RuleReplay replay_rules(const Evaluation& recorded, const PlanInputs& now, const
         total = total + payout.amount + (payout.review ? payout.review->forfeited : Money{}) + payout.removed;
     return total;
   };
+  // What the account's P&L of a day is measured from: its starting balance without the
+  // deposits, withdrawals and growth credited on later days, as each day's recorded
+  // equity holds the capital credited up to it.
+  const auto capital = [&](md::Date day) {
+    auto base = recorded.starting_balance;
+    for (const auto& flow : activity.transfers) if (flow.day > day) base = base - flow.amount;
+    if (recorded.size_scaling)
+      for (const auto& growth : recorded.size_scaling->history) if (growth.day > day) base = base - (growth.size - growth.old);
+    return base;
+  };
   std::optional<md::Date> decided;
   for (std::size_t i = 0; i < path.size(); ++i) {
     const auto& day = path[i];
     e.day = day.day;
     e.day_open_realised = realised_total;
     e.day_lock = Reason::NONE;
-    const auto added = withdrawn(day.day);
-    const auto value = [&](Money recorded_value) { return recorded_value + shift + added; };
-    const auto open_balance = starting_balance + realised_total;
+    const auto base = capital(day.day), added = withdrawn(day.day);
+    const auto value = [&](Money recorded_value) { return recorded_value - base + added + e.starting_balance + shift; };
+    const auto open_balance = e.starting_balance + realised_total;
     e.day_open_equity = value(day.open);
     e.day_close_equity = e.day_open_equity;
     e.day_low_equity = e.day_high_equity = e.day_open_equity;
@@ -668,18 +724,32 @@ RuleReplay replay_rules(const Evaluation& recorded, const PlanInputs& now, const
     };
     extreme(low_first);
     extreme(!low_first);
-    const auto close_balance = open_balance + day.realised;
+    recorded_realised = recorded_realised + day.realised;
+    const auto open_profit = day.close - base + added - recorded_realised;
+    // Realising some of the carried open P&L leaves at most what is still open of it.
+    auto realised = day.realised;
+    if (day.realised != Money{} && carried != Money{}) {
+      const auto left = carried > Money{} ? std::clamp(open_profit, Money{}, carried) : std::clamp(open_profit, carried, Money{});
+      realised = realised - (carried - left);
+      carried = left;
+    }
     const auto end = day.today ? now.time : std::max({day.low_at, day.high_at, noon});
-    observe(close, close_balance, day.today ? now.flat : true, end, day.today ? now.time : 0);
-    if (outcome == "locked") shift = shift + (close - value(day.close));
-    realised_total = realised_total + day.realised;
+    observe(close, open_balance + realised, day.today ? now.flat : true, end, day.today ? now.time : 0);
+    if (outcome == "locked") {
+      // Flat at the lock's level: the closed balance is the equity.
+      shift = shift + (close - value(day.close));
+      realised = close - open_balance;
+      carried = open_profit;
+      if (rules.drawdown_basis == DrawdownBasis::Balance) e.day_close_balance = close;
+    }
+    realised_total = realised_total + realised;
     result.days.push_back({day.day, outcome, close, rules.max_drawdown > Money{} ? e.floor : Money{}});
     if (!day.today && !decided) {
       EvaluationDay finished;
       finished.day = day.day;
       finished.open_equity = e.day_open_equity;
       finished.close_equity = close;
-      finished.realised = day.realised;
+      finished.realised = realised;
       finished.executions = day.executions;
       finished.locked = e.day_lock;
       e.day_close_equity = close;
@@ -688,6 +758,9 @@ RuleReplay replay_rules(const Evaluation& recorded, const PlanInputs& now, const
       finished.floor = e.floor;
       e.days.push_back(finished);
       result.days.back().floor = rules.max_drawdown > Money{} ? e.floor : Money{};
+      const auto paid = static_cast<std::uint64_t>(std::count_if(recorded.payouts.begin(), recorded.payouts.end(),
+          [&](const Payout& payout) { return payout.day <= day.day; }));
+      if (i + 1 < path.size()) (void)review_size(e, rules, path[i + 1].day, e.starting_balance + realised_total, paid);
     }
   }
   return result;

@@ -57,6 +57,40 @@ TEST(Realized, InvalidOhlcFallsBackButInvalidClosesAndGapsAreMissing) {
   EXPECT_EQ(realized_window(history(5), 5).close_to_close.reason, "insufficient_history");
 }
 
+TEST(Realized, AnUndeclaredSplitLeavesTheReturnsOverItOutNotAFiftyPercentLoss) {
+  for (const double ratio : {2.0, 3.0, 0.1}) {
+    SCOPED_TRACE(ratio);
+    auto bars = history(40);
+    for (std::size_t i = 30; i < bars.size(); ++i)
+      for (auto* value : {&bars[i].open, &bars[i].high, &bars[i].low, &bars[i].close}) *value /= ratio;
+    EXPECT_TRUE(md::suspected_split(bars[29], bars[30]));
+    const auto over = realized_window(bars, 21);
+    EXPECT_TRUE(std::isnan(over.close_to_close.vol));
+    EXPECT_EQ(over.close_to_close.reason, "suspected_split");
+    EXPECT_EQ(over.yang_zhang.reason, "suspected_split");
+    // Range estimators read each day on its own, so a split does not touch them.
+    EXPECT_DOUBLE_EQ(over.parkinson.vol, realized_window(history(40), 21).parkinson.vol);
+    // A window after it is whole, and no cone counts a window over it.
+    EXPECT_NEAR(realized_window(bars, 9).close_to_close.vol, realized_window(history(40), 9).close_to_close.vol, 1e-9);
+    const auto cone = vol_cone(bars, 5);
+    EXPECT_EQ(cone.observations, vol_cone(history(40), 5).observations - 5);
+    EXPECT_LT(cone.max, 100);
+    // What a cash index, which cannot split, and replay drivers 1-13 read.
+    EXPECT_GT(realized_window(bars, 21, false).close_to_close.vol, 200);
+    EXPECT_EQ(vol_cone(bars, 5, false).observations, vol_cone(history(40), 5).observations);
+  }
+  // A large move that is no whole ratio is a return like any other.
+  auto crash = history(12);
+  for (std::size_t i = 8; i < crash.size(); ++i)
+    for (auto* value : {&crash[i].open, &crash[i].high, &crash[i].low, &crash[i].close}) *value *= 0.7;
+  EXPECT_FALSE(md::suspected_split(crash[7], crash[8]));
+  EXPECT_GT(realized_window(crash, 10).close_to_close.vol, 100);
+  // A day that opens where the last closed and falls by half is a real loss, not a split.
+  EXPECT_FALSE(md::suspected_split({1, 100, 101, 99, 100}, {2, 99, 100, 45, 50}));
+  // A close-only row has only its close to go by.
+  EXPECT_TRUE(md::suspected_split({1, 100, 101, 99, 100}, {2, 0, 0, 0, 50.5}));
+}
+
 TEST(Realized, ConesUseLinearQuantilesAndTieAwareCurrentPercentile) {
   const std::vector<double> values{4, 1, 3, 2};
   EXPECT_DOUBLE_EQ(percentile(values, .1), 1.3);

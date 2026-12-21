@@ -293,36 +293,55 @@ double slice_atm_iv(const analytics::SliceMetrics& slice, double spot) {
   }
   return iv;
 }
-std::optional<double> close_variance(const std::shared_ptr<const analytics::UnderlyingMetrics>& metrics) {
-  return metrics ? implied_variance_to_close(*metrics) : std::nullopt;
+std::optional<double> close_variance(const std::shared_ptr<const analytics::UnderlyingMetrics>& metrics, bool by_session = true) {
+  return metrics ? implied_variance_to_close(*metrics, by_session) : std::nullopt;
+}
+/// The next instant regular trading is open, from `time` on.
+md::Timestamp next_regular_trading(md::Timestamp time) {
+  for (auto day = md::days_since_epoch(md::new_york_time(time).date);; ++day) {
+    const auto date = md::date_from_days(day);
+    const auto open = md::new_york_to_utc(date, 9, 30);
+    if (md::market_session(open).open && md::new_york_to_utc(date, md::regular_close_hour(date), 0) > time) return std::max(open, time);
+  }
 }
 }  // namespace
 
 /// The nearest expiry's at-the-money IV was solved on calendar time, so IV² × its
 /// years is the variance to its settlement; today's session takes its share of that in
 /// business time. Calendar time alone would spread a week's variance over nights and
-/// weekends and understate a few trading hours several times over.
-std::optional<double> implied_variance_to_close(const analytics::UnderlyingMetrics& metrics) {
+/// weekends and understate a few trading hours several times over. An AM settlement
+/// prices the night before it but none of a day's trading, so it says nothing of a
+/// session that opens on it: a later expiry does.
+std::optional<double> implied_variance_to_close(const analytics::UnderlyingMetrics& metrics, bool by_session) {
   if (!(metrics.spot > 0)) return {};
+  const auto trading = by_session && !metrics.slices.empty() ? next_regular_trading(metrics.as_of) : metrics.as_of;
+  const auto sooner = [&](const analytics::SliceMetrics& a, const analytics::SliceMetrics& b) {
+    const bool spent_a = a.expiry_time <= trading, spent_b = b.expiry_time <= trading;
+    return spent_a != spent_b ? spent_b : a.years < b.years;
+  };
   const analytics::SliceMetrics* front = nullptr;
   double distance = std::numeric_limits<double>::max();
   for (const auto& slice : metrics.slices) {
-    if (!(slice.years > 0) || slice.expiry_time <= metrics.as_of || (front && slice.years > front->years)) continue;
+    if (!(slice.years > 0) || slice.expiry_time <= metrics.as_of || (front && sooner(*front, slice))) continue;
     for (const auto& strike : slice.strikes) {
       if (!(strike.iv > 0) || !std::isfinite(strike.iv)) continue;
       const auto away = std::abs(strike.strike - metrics.spot);
-      if (!front || slice.years < front->years || away < distance) { front = &slice; distance = away; }
+      if (!front || sooner(slice, *front) || away < distance) { front = &slice; distance = away; }
     }
   }
   if (!front) return {};
   const double iv = slice_atm_iv(*front, metrics.spot);
   const auto date = md::trading_date(metrics.as_of);
   const auto close = md::new_york_to_utc(date, md::regular_close_hour(date), 0);
-  const auto today = session_time(metrics.as_of, close);
-  const auto until_expiry = session_time(metrics.as_of, front->expiry_time);
-  if (today <= 0) return 0.0;
-  if (until_expiry <= 0) return {};
-  return iv * iv * front->years * std::min(1.0, static_cast<double>(today) / static_cast<double>(until_expiry));
+  const auto business = [&](md::Timestamp to) {
+    return by_session ? analytics::business_sessions(metrics.as_of, to) : static_cast<double>(session_time(metrics.as_of, to));
+  };
+  const double today = business(close);
+  if (!(today > 0)) return 0.0;
+  if (front->expiry_time <= trading) return {};
+  const double until_expiry = business(front->expiry_time);
+  if (!(until_expiry > 0)) return {};
+  return iv * iv * front->years * std::min(1.0, today / until_expiry);
 }
 
 Valuation valuation_for(const std::string& symbol, const md::OptionContract& contract,
@@ -431,19 +450,20 @@ PriceOdds price_odds(double spot, double price, double variance) {
 }
 
 BetaEstimate estimate_beta(const std::vector<md::Bar>& asset, const std::vector<md::Bar>& benchmark,
-                           std::size_t max_returns, md::Timestamp max_gap) {
-  std::map<md::Timestamp, double> closes;
-  for (const auto& bar : benchmark) if (bar.close > 0 && std::isfinite(bar.close)) closes[bar.start] = bar.close;
+                           std::size_t max_returns, md::Timestamp max_gap, bool asset_splits) {
+  std::map<md::Timestamp, md::Bar> closes;
+  for (const auto& bar : benchmark) if (bar.close > 0 && std::isfinite(bar.close)) closes[bar.start] = bar;
   std::vector<std::pair<double, double>> pairs;
   for (std::size_t i = 1; i < asset.size(); ++i) {
     const auto& before = asset[i - 1];
     const auto& after = asset[i];
     if (!(before.close > 0) || !(after.close > 0) || !std::isfinite(before.close) || !std::isfinite(after.close) ||
-        after.start <= before.start || (max_gap > 0 && after.start - before.start > max_gap)) continue;
+        after.start <= before.start || (max_gap > 0 && after.start - before.start > max_gap) ||
+        (asset_splits && md::suspected_split(before, after))) continue;
     const auto from = closes.find(before.start);
     const auto to = closes.find(after.start);
-    if (from == closes.end() || to == closes.end() || std::next(from) != to) continue;
-    pairs.emplace_back(std::log(after.close / before.close), std::log(to->second / from->second));
+    if (from == closes.end() || to == closes.end() || std::next(from) != to || md::suspected_split(from->second, to->second)) continue;
+    pairs.emplace_back(std::log(after.close / before.close), std::log(to->second.close / from->second.close));
   }
   if (pairs.size() > max_returns) pairs.erase(pairs.begin(), pairs.end() - static_cast<std::ptrdiff_t>(max_returns));
   BetaEstimate estimate;
@@ -1026,7 +1046,7 @@ void Desk::sample_equity(PaperAccount& account) {
     sample.peak = e.peak;
     if (rules.max_drawdown > Money{}) {
       sample.floor = e.floor;
-      if (rules.drawdown_mode == DrawdownMode::EndOfDay) sample.tomorrow_floor = trading::evaluation_tomorrow_floor(e, rules, snapshot.equity);
+      if (rules.drawdown_mode == DrawdownMode::EndOfDay) sample.tomorrow_floor = trading::evaluation_tomorrow_floor(e, rules, trading::closing_measure(snapshot, rules));
     }
     if (rules.profit_target > Money{}) sample.target = e.starting_balance + rules.profit_target;
     append(sample);
@@ -1176,7 +1196,7 @@ void Desk::publish_trading() {
             if (rules.max_drawdown > Money{}) last.floor = snapshot.evaluation.floor;
             if (rules.profit_target > Money{}) last.target = snapshot.evaluation.starting_balance + rules.profit_target;
             if (rules.max_drawdown > Money{} && rules.drawdown_mode == DrawdownMode::EndOfDay)
-              last.tomorrow_floor = evaluation_tomorrow_floor(snapshot.evaluation, rules, snapshot.equity);
+              last.tomorrow_floor = evaluation_tomorrow_floor(snapshot.evaluation, rules, trading::closing_measure(snapshot, rules));
             view->equity_samples.push_back(last);
           }
         }
@@ -1699,7 +1719,7 @@ void Desk::update_trading(const std::vector<md::Event>& batch,
         if (!m || m->as_of <= 0 || m->as_of > market_time_) continue;
         double value = m->spot;
         if (study == "close_sigma") {
-          const auto variance = close_variance(m);
+          const auto variance = close_variance(m, options_.revised_closes);
           if (!variance) continue;
           value = 100 * std::sqrt(*variance);
         } else if (!study.empty()) {
@@ -2412,6 +2432,8 @@ Desk::Desk(std::string provider, md::Capabilities capabilities, md::Subscription
   trading_status_.initial_cash = options_.paper.initial_cash;
   if (!options_.run_input.empty()) run_ = run_identity(options_.run_input, options_.run_id);
   scenario_source_ = run_ && !run_->scenario.empty();
+  // Playbooks read the daily history too: replay drivers 1-13 read it as it was sampled.
+  if (options_.candles && options_.revised_closes) options_.candles->set_splits(corporate_actions_);
 }
 void Desk::set_dividends(std::vector<trading::Dividend> dividends) {
   dividends_ = std::move(dividends);
@@ -2430,6 +2452,7 @@ bool Desk::playbook_watches(const std::string& account, const std::string& symbo
 }
 void Desk::set_corporate_actions(std::vector<trading::CorporateAction> actions) {
   corporate_actions_ = std::move(actions);
+  if (options_.candles && options_.revised_closes) options_.candles->set_splits(corporate_actions_);
   if (!options_.run_input.empty() && !accounts_.empty()) {
     record_input(nlohmann::json{{"kind", "corporate_actions"}, {"corporate_actions", corporate_actions_}}.dump());
     publish_trading();

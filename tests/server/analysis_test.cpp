@@ -282,7 +282,7 @@ class AnalysisSource final : public server::MetricsSource {
   }
   std::vector<std::string> symbols() const override { return {"SPX"}; }
   std::shared_ptr<const analytics::UnderlyingMetrics> metrics(const std::string& symbol) const override {
-    return symbol == "SPX" ? metrics_ : nullptr;
+    return symbol == "SPX" ? metrics_ : symbol == "SPY" ? spy : nullptr;
   }
   server::EngineStatus status() const override { return {}; }
   const server::CandleStore* candles() const override { return &candles_; }
@@ -293,6 +293,7 @@ class AnalysisSource final : public server::MetricsSource {
   }
   int orders = 0;
   server::CandleStore candles_;
+  std::shared_ptr<const analytics::UnderlyingMetrics> spy;  ///< none until a test gives one
 
  private:
   std::shared_ptr<const analytics::UnderlyingMetrics> metrics_;
@@ -425,6 +426,32 @@ TEST(AnalysisApi, StressTestsAndValueAtRiskRunOnTheValuedHoldings) {
   EXPECT_GE(body["sticky_strike"]["es95"].get<double>(), body["sticky_strike"]["var95"].get<double>());
   EXPECT_TRUE(body["sticky_strike"]["var99"].is_null());
   EXPECT_FALSE(body["atm_vol_change"]["complete"]);  // no recorded ATM IV series here
+  EXPECT_EQ(body["sticky_strike"]["suspected_splits"], json::array());
+  // A close that halves overnight: an index cannot split, so the loss counts. In a stock
+  // it is left out as a split no one declared, and named.
+  auto split = days;
+  for (std::size_t i = 20; i < split.size(); ++i)
+    for (auto* value : {&split[i].open, &split[i].high, &split[i].low, &split[i].close}) *value /= 2;
+  source.candles_.merge_days("SPX", split);
+  body = json::parse(call(store, source, "GET", "/api/analysis/portfolios/options-only/risk/var").body);
+  EXPECT_EQ(body["sticky_strike"]["observations"], 29);
+  EXPECT_EQ(body["sticky_strike"]["suspected_splits"], json::array());
+  source.candles_.merge_days("SPX", days);
+  auto spy = std::make_shared<analytics::UnderlyingMetrics>(*source.metrics("SPX"));
+  spy->symbol = "SPY";
+  source.spy = spy;
+  ASSERT_EQ(call(store, source, "POST", "/api/analysis/portfolios",
+                 json{{"name", "shares only"}, {"csv", "symbol,quantity,cost\nSPY,100,570\n"}, {"format", "generic"}}.dump()).status, 201);
+  const auto shares = [&](const std::vector<md::Bar>& history) {
+    source.candles_.merge_days("SPY", history);
+    return json::parse(call(store, source, "GET", "/api/analysis/portfolios/shares-only/risk/var").body)["sticky_strike"];
+  };
+  const auto whole = shares(days), halved = shares(split);
+  EXPECT_EQ(whole["observations"], 29);
+  EXPECT_EQ(halved["observations"], 28);
+  EXPECT_NEAR(halved["var95"].get<double>(), whole["var95"].get<double>(), 1e-6);
+  EXPECT_EQ(halved["suspected_splits"], json::array({md::format_date(md::new_york_time(days[20].start).date)}));
+  source.spy = nullptr;
 
   // Unpriced holdings make both views incomplete, as every analysis view is.
   ASSERT_EQ(call(store, source, "POST", "/api/analysis/portfolios",

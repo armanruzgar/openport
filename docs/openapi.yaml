@@ -9492,6 +9492,10 @@
           "rate_fitted": {
             "type": "boolean"
           },
+          "rate_stderr": {
+            "$ref": "#/components/schemas/Num",
+            "description": "Standard error of a rate fitted on this expiry's own strikes, in the same decimal unit as rate, from the parity fit's residuals. Null when the rate was not fitted here. Absent from older servers."
+          },
           "rate_source": {
             "anyOf": [
               {
@@ -33382,6 +33386,13 @@
               }
             ],
             "description": "Why var99 and es99 are null: they need at least 100 observations (95% needs 20)."
+          },
+          "suspected_splits": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Days whose move was left out because the price changed by a whole split ratio with no corporate action declared. Absent from older servers."
           },
           "first": {
             "anyOf": [

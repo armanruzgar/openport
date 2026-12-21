@@ -83,7 +83,7 @@ Book book_of(const std::vector<const MarginLeg*>& legs, const MarginStock* stock
     Unit u{leg, nullptr, magnitude(leg->quantity), {}, {}, {}, policy.house_percent};
     const bool put = leg->contract.type == OptionType::Put;
     if (leg->quantity < 0) {
-      u.requirement_one = naked_requirement(leg->contract, leg->spot).prorate(100 + policy.house_percent, 100);
+      u.requirement_one = naked_requirement(leg->contract, leg->spot, policy.index_rate).prorate(100 + policy.house_percent, 100);
       if (put && policy.account != AccountType::Margin) u.secured_one = Money::from_micros(milli(leg->contract.strike) * 1000) * 100;
       u.naked_one = naked(u, 1);
       (put ? book.short_puts : book.short_calls).push_back(u);
@@ -870,7 +870,7 @@ std::string solve_key(const std::string& underlying, const std::vector<const Mar
     put(value.size());
     key += value;
   };
-  put(policy.account); put(policy.house_percent); put(policy.vol_shock); put(policy.exact); put(policy.revised_budget);
+  put(policy.account); put(policy.house_percent); put(policy.vol_shock); put(policy.exact); put(policy.revised_budget); put(policy.index_rate);
   text(underlying);
   put(stock != nullptr);
   if (stock) { text(stock->underlying); put(stock->shares); put(stock->value.micros()); }

@@ -649,6 +649,21 @@ TEST(Engine, ChartsEveryPrintBetweenAnalyticsPasses) {
             (std::vector<md::Bar>{{minute, 100, 103, 98, 101}}));
 }
 
+TEST(Engine, RestatesTheDailyHistoryForTheSplitsItIsGiven) {
+  const auto bar = [](int day, double price) { return md::Bar{md::new_york_to_utc({2026, 9, day}, 9, 30), price, price, price, price}; };
+  // Replay drivers 1-13 read the history as it was sampled.
+  for (const bool revised : {true, false}) {
+    ManualProvider provider;
+    server::Engine::Options options;
+    options.candles = std::make_shared<server::CandleStore>();
+    options.corporate_actions = {{"SPY", {2026, 9, 23}, 2, 1}};
+    options.revised_closes = revised;
+    server::Engine engine(provider, {{"SPY"}}, options);
+    options.candles->merge_days("SPY", {bar(22, 200), bar(23, 101)});
+    EXPECT_EQ(options.candles->daily_history("SPY")[0].close, revised ? 100 : 200);
+  }
+}
+
 TEST(Engine, ChartsTheParitySpotOfAnUnderlyingWithoutPrints) {
   CurveProvider provider;
   provider.quote_underlying = false;

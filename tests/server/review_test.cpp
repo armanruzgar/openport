@@ -229,6 +229,74 @@ TEST(TradeReviewApi, ExportsNameTheirRunAttemptAndClosingTradingDay) {
   EXPECT_EQ(csv_record(live[0], live[1])["account"], "main");
   EXPECT_TRUE(json::parse(server::handle_api({"GET", "/api/trades"}, source).body)["run"].is_null());
 }
+TEST(TradeReviewApi, RulesCompareGrowsTheAccountsOwnRulesFromTheSizeItBegan) {
+  test::ScriptedMarket f;
+  trading::SessionConfig config;
+  config.initial_cash = Money::parse("10000");
+  config.limits.aggregate = config.limits.per_underlying = {1e12, 1e12};
+  auto& rules = config.rules;
+  rules.plan = "Growing";
+  rules.phase = trading::Phase::Funded;
+  rules.max_drawdown = Money::parse("1000");
+  rules.drawdown_mode = trading::DrawdownMode::EndOfDay;
+  rules.payouts.qualifying_profit = Money::parse("50");
+  rules.payouts.qualifying_days = 1;
+  rules.payouts.withdrawal_percent = 50;
+  rules.payouts.split_percent = 80;
+  rules.payouts.minimum = Money::parse("10");
+  rules.size_scaling = trading::SizeScaling{5, 0, 2, 25, Money::parse("20000")};
+  trading::TradingSession s(config, f.time);
+  f.seed(s);
+  const auto quote = [&](std::string_view bid, std::string_view ask) {
+    f.next();
+    s.on_quotes({f.quote(bid, ask)}, {f.valuation()}, f.time);
+  };
+  for (const int day : {23, 24, 25}) {
+    ASSERT_TRUE(s.submit(f.market("open-" + std::to_string(day)), f.time).decision.ok());
+    quote("8.20", "8.40");
+    ASSERT_TRUE(s.submit(f.market("close-" + std::to_string(day), 1, trading::Side::Sell), f.time).decision.ok());
+    f.time = md::new_york_to_utc({2026, 9, day}, 10, 0);
+    quote("4.00", "4.20");
+    ASSERT_TRUE(s.roll_day(f.time).decision.ok());
+  }
+  const auto& e = s.snapshot()->evaluation;
+  ASSERT_EQ(e.starting_balance, Money::parse("12500"));
+  ReviewSource source; source.publish(s);
+  server::ApiRequest request{"POST", "/api/account/rules-compare"};
+  request.body = "{}";
+  request.content_type = "application/json";
+  server::ApiResponse response;
+  server::handle_api_async(request, source, [&](auto done) { response = std::move(done); });
+  ASSERT_EQ(response.status, 200) << response.body;
+  const auto own = json::parse(response.body)["sets"][0];
+  EXPECT_EQ(own["initial_cash"], "10000.00");
+  EXPECT_EQ(own["status"], "active") << own["message"];
+  ASSERT_EQ(own["days"].size(), e.days.size() + 1);
+  for (std::size_t i = 0; i < e.days.size(); ++i) {
+    EXPECT_EQ(own["days"][i]["close"], e.days[i].close_equity.str()) << i;
+    EXPECT_EQ(own["days"][i]["floor"], e.days[i].floor.str()) << i;
+  }
+  EXPECT_EQ(own["days"].back()["close"], s.snapshot()->equity.str());
+}
+TEST(TradeReviewApi, AShortShareTradePaysItsBorrowFees) {
+  test::ScriptedMarket f;
+  trading::SessionConfig config;
+  config.limits.aggregate = config.limits.per_underlying = {1e12, 1e12};
+  config.rules.stock_borrow_rate_bps = 3650;  // 0.1% a day
+  const auto next = md::new_york_to_utc({2026, 9, 23}, 10, 0);
+  trading::TradingSession s(config, f.time);
+  ASSERT_TRUE(s.trade_stock("SPY", -100, f.time, trading::StockPrice{"SPY", f.time, Money::parse("500")}).decision.ok());
+  ASSERT_TRUE(s.roll_day(next).decision.ok());
+  ASSERT_TRUE(s.trade_stock("SPY", 100, next, trading::StockPrice{"SPY", next, Money::parse("499")}).decision.ok());
+  ReviewSource source; source.publish(s);
+  const auto trade = json::parse(server::handle_api({"GET", "/api/trades?attempt=all"}, source).body)["share_trades"][0];
+  EXPECT_EQ(trade["gross"], "100.00");
+  EXPECT_EQ(trade["fees"], "50.00");
+  EXPECT_EQ(trade["net"], "50.00");
+  EXPECT_NEAR(trade["return"].get<double>(), 0.001, 1e-12);
+  // Its net is what the account made on it.
+  EXPECT_EQ(s.snapshot()->equity, Money::parse("100050"));
+}
 // B-43: a reset starts the new attempt at the current market time, so shares bought and
 // then closed by a reset at that same time opened at the new attempt's start. From replay
 // driver 12 they stay with the attempt that bought them, as option round trips do: not

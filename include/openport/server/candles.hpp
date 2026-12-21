@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "openport/md/bars.hpp"
+#include "openport/trading/dividends.hpp"
 
 namespace openport::server {
 
@@ -67,7 +68,13 @@ class CandleStore {
   [[nodiscard]] std::vector<md::Bar> bars(const std::string& symbol, BarInterval interval,
                                           std::size_t limit) const;
 
-  /// Daily history for estimators, including close-only rows with invalid OHLC.
+  /// The splits daily_history restates the bars before them for.
+  void set_splits(std::vector<trading::CorporateAction> splits);
+
+  /// Daily history for estimators, including close-only rows with invalid OHLC. Bars
+  /// before a known split are in the shares after it: the vendor's and the sessions
+  /// built from samples each only if their last close before the ex-date is nearer its
+  /// price once restated, so a vendor that already restates its history is left alone.
   [[nodiscard]] std::vector<md::Bar> daily_history(const std::string& symbol) const;
 
   /// Writes every minute that is not on disk yet, including one still forming.
@@ -100,6 +107,7 @@ class CandleStore {
   Options options_;
   mutable std::mutex mutex_;
   std::map<std::string, Series> series_;
+  std::vector<trading::CorporateAction> splits_;  ///< Latest first.
   std::string error_;
 };
 

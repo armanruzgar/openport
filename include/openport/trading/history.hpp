@@ -53,7 +53,7 @@ struct ShareLifecycle {
   Quantity closed_shares = 0;       ///< Shares that reduced.
   Money open_notional;              ///< Sum of opening price * shares.
   Money close_notional;             ///< Sum of closing price * shares.
-  Money gross;                      ///< Realised P&L so far; share trades carry no fees.
+  Money gross;                      ///< Realised P&L so far; share trades pay no commission, only borrow_fees.
   Money dividends;                  ///< Dividends received (negative: paid) while held.
   std::vector<std::uint64_t> fills;  ///< StockFill IDs, the first one opening it.
 };
@@ -129,5 +129,10 @@ class LifecycleBuilder {
 /// belongs to the round trip holding its shares when it was paid.
 [[nodiscard]] std::vector<ShareLifecycle> share_lifecycles(const SharedVector<StockFill>& fills,
                                                           const SharedVector<DividendPayment>& dividends = {});
+struct CashFlow;
+/// The stock-borrow fees the account's cash flows charged one share round trip while it
+/// was short, as a positive cost. A rollover charges the shares held into it, before
+/// its own assignments, so one opening at that very time is not the one that pays.
+[[nodiscard]] Money borrow_fees(const ShareLifecycle& life, const SharedVector<CashFlow>& flows);
 
 }  // namespace openport::trading

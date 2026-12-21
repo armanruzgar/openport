@@ -1,5 +1,6 @@
 #pragma once
 
+#include <limits>
 #include <span>
 
 namespace openport::analytics {
@@ -18,6 +19,9 @@ struct ForwardEstimate {
   int points = 0;                ///< strikes used in the final fit
   bool fitted_discount = false;  ///< true only when this expiry fitted its own discount
   bool ok = false;
+  /// Standard error of a fitted discount, from the fit's own weighted residuals; NaN
+  /// when the discount was not fitted here.
+  double discount_error = std::numeric_limits<double>::quiet_NaN();
 };
 
 /// Implied forward and discount factor from put-call parity.

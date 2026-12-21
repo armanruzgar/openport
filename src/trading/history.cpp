@@ -3,13 +3,15 @@
 #include <algorithm>
 #include <cmath>
 
+#include "openport/trading/session.hpp"
+
 namespace openport::trading {
 
-Money naked_requirement(const md::OptionContract& c, std::optional<double> spot) {
+Money naked_requirement(const md::OptionContract& c, std::optional<double> spot, bool index_rate) {
   const double s = spot && std::isfinite(*spot) && *spot > 0 ? *spot : c.strike;
   const bool call = c.type == pricing::OptionType::Call;
   const double otm = std::max(0.0, call ? c.strike - s : s - c.strike);
-  const double per_unit = std::max(0.20 * s - otm, 0.10 * (call ? s : c.strike));
+  const double per_unit = std::max((index_rate && md::is_broad_index(c.underlying) ? 0.15 : 0.20) * s - otm, 0.10 * (call ? s : c.strike));
   return Money::from_double(per_unit * c.multiplier);
 }
 
@@ -189,6 +191,14 @@ Money peak_buying_power(const std::vector<const Lifecycle*>& legs) {
     peak = std::max(peak, entry_buying_power(open));
   }
   return peak;
+}
+
+Money borrow_fees(const ShareLifecycle& life, const SharedVector<CashFlow>& flows) {
+  Money total;
+  for (const auto& flow : flows)
+    if (flow.kind == "borrow_fee" && flow.symbol == life.symbol && flow.time > life.opened && (!life.closed || flow.time <= *life.closed))
+      total = total - flow.amount;
+  return total;
 }
 
 std::vector<ShareLifecycle> share_lifecycles(const SharedVector<StockFill>& fills,

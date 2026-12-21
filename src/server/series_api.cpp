@@ -49,7 +49,7 @@ json scanner_metrics(const MetricsSource& source, const std::string& symbol,
     const auto date = md::new_york_time(bar.start).date;
     return close_time(date) > m->as_of || !md::market_session(md::new_york_to_utc(date, 9, 30)).open;
   });
-  const auto rv = analytics::realized_window(bars, 21).close_to_close.vol;
+  const auto rv = analytics::realized_window(bars, 21, !md::is_index_underlying(symbol)).close_to_close.vol;
   const auto moves = analytics::implied_moves(*m, v);
   return {{"as_of", md::format_timestamp(m->as_of)}, {"version", m->version}, {"iv30", number(iv.vol)},
       {"iv_basis", std::isfinite(v.mfiv[1].vol) ? "own_mfiv" : std::isfinite(iv.vol) ? "own_atm" : "missing"},
@@ -154,7 +154,7 @@ void add_volatility_history(json& response, const MetricsSource& source, const s
   const auto spx = own_days(source, "SPX", m.as_of);
   const auto implied = analytics::historical_iv(spx, daily_bars(source, "VIX"), "VIX", m.as_of, false);
   const auto realized = daily_bars(source, "SPX");
-  const auto vrp = analytics::ex_post_vrp(implied, realized, m.as_of);
+  const auto vrp = analytics::ex_post_vrp(implied, realized, m.as_of, false);  // SPX itself: an index cannot split
   json points = json::array(), summaries = json::array();
   for (const auto& point : vrp.points) {
     // The endpoint has the same ten-year bound as daily series.
@@ -261,7 +261,7 @@ ApiResponse series_response(const MetricsSource& source, const std::string& symb
     for (std::size_t i = 0; i < bars.size(); ++i) {
       const auto time = close_time(md::new_york_time(bars[i].start).date);
       if (time < from || time > observed_to) continue;
-      const auto value = analytics::realized_window(std::span<const md::Bar>(bars).first(i + 1), 21).close_to_close.vol;
+      const auto value = analytics::realized_window(std::span<const md::Bar>(bars).first(i + 1), 21, !md::is_index_underlying(symbol)).close_to_close.vol;
       auto& row = make(time); row["rv21"] = number(value);
       if (std::isfinite(value)) row["sources"]["rv21"] = "daily_closes";
     }

@@ -111,7 +111,8 @@ class Desk {
     /// exact checks counted with its pivots, before the bounded allocator answers.
     bool revised_margin_budget = true;
     /// Driver 14 makes closing orders and share exits follow the position they close,
-    /// and corrects the payout cap, floor warning and settlement fee attribution.
+    /// and corrects the payout cap, floor warning, settlement fee attribution, broad-based
+    /// index margin, and the splits and AM settlements automation reads history and sigma over.
     bool revised_closes = true;
     /// Optional run-start capability. Absent on older runs, preserving their fills.
     bool opening_rule_checks = true;

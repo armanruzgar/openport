@@ -60,6 +60,11 @@ struct RootConventions {
 /// often name these differently from stocks: "_SPX" at Cboe, "I:SPX" at Massive.
 [[nodiscard]] bool is_index_underlying(std::string_view underlying);
 
+/// True for the index underlyings above that are broad-based stock indexes, whose
+/// options margin rules treat apart from single stocks: all of them but VIX, a
+/// volatility index.
+[[nodiscard]] bool is_broad_index(std::string_view underlying);
+
 /// True where options trade until 16:15 ET (13:15 on an early-close day), a
 /// quarter hour past the equity close: every index above and a list of ETFs,
 /// SPY, QQQ, IWM and DIA among them.

@@ -15,7 +15,7 @@ export const partLabels: Record<MarginPart["kind"], string> = {
   cash_secured: "Cash-secured put",
 }
 const partHints: Record<MarginPart["kind"], string> = {
-  naked: "Its buy-back value plus 100 × max(20% of spot − out-of-the-money amount, 10% of spot or strike), plus any house margin",
+  naked: "Its buy-back value plus 100 × max(20% of spot (15% on a broad-based index such as SPX) − out-of-the-money amount, 10% of spot or strike), plus any house margin",
   vertical: "The short with the long that covers it: the strikes' distance, never more than naked",
   covered: "A short call against 100 long shares holds nothing more; a short put against 100 short shares its buy-back value",
   straddle: "The greater naked requirement plus the other side's buy-back value",

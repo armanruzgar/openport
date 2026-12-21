@@ -157,8 +157,12 @@ struct TradingView {
 /// The market's implied variance of an underlying's log price from its analytics'
 /// market time to that day's regular close: the nearest expiry's at-the-money IV²
 /// times its years (as the IV was solved, on calendar time), with today's share of it
-/// in regular-session time. Zero once today's session is over; empty without an IV.
-[[nodiscard]] std::optional<double> implied_variance_to_close(const analytics::UnderlyingMetrics& metrics);
+/// in regular sessions (analytics::business_sessions, where an AM settlement's
+/// overnight counts as one, as implied_moves shares it). An expiry that settles before
+/// regular trading resumes is passed over for a later one. Zero once today's session is
+/// over; empty without an IV. `by_session` false is replay drivers 1-13's share, in
+/// regular hours alone and always of the nearest expiry.
+[[nodiscard]] std::optional<double> implied_variance_to_close(const analytics::UnderlyingMetrics& metrics, bool by_session = true);
 /// The market's implied variance of an underlying's log price from its analytics'
 /// market time to `target`. Before today's close it is implied_variance_to_close's,
 /// in proportion to the regular-session time to `target`; later, the at-the-money
@@ -200,7 +204,7 @@ struct BetaEstimate {
 /// exceeds `max_gap` (0 for any) are not paired into a return. A beta beyond +/-10
 /// is no estimate (empty source), as risk profiles accept none.
 [[nodiscard]] BetaEstimate estimate_beta(const std::vector<md::Bar>& asset, const std::vector<md::Bar>& benchmark,
-                                         std::size_t max_returns, md::Timestamp max_gap = 0);
+                                         std::size_t max_returns, md::Timestamp max_gap = 0, bool asset_splits = true);
 /// Whether two symbols follow the same index (SPX, SPXW, XSP and SPY; NDX, NDXP, XND
 /// and QQQ; RUT, RUTW and IWM), so their beta to each other is 1.
 [[nodiscard]] bool same_index(std::string_view a, std::string_view b);

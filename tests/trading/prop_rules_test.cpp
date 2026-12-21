@@ -799,6 +799,191 @@ TEST(PropRules, ARulesReplayAddsBackEverythingAPayoutTookOut) {
   EXPECT_EQ(replay.status, EvaluationStatus::Active);
 }
 
+TEST(PropRules, ARulesReplayLeavesOutDepositsAndWithdrawals) {
+  const auto recorded = recorded_attempt();
+  AccountRules rules;
+  rules.max_drawdown = m("1000");
+  const auto check = [&](const Evaluation& e, Money equity, std::vector<CapitalFlow> transfers) {
+    ReplayActivity activity;
+    activity.transfers = std::move(transfers);
+    const PlanInputs now{equity, equity, m("700"), true, md::new_york_to_utc(e.day, 12, 0)};
+    const auto replay = replay_rules(e, now, activity, m("10000"), rules);
+    EXPECT_EQ(replay.status, EvaluationStatus::Active) << replay.message;
+    ASSERT_EQ(replay.days.size(), 3U);
+    EXPECT_EQ(replay.days[0].close, m("10100"));
+    EXPECT_EQ(replay.days[1].close, m("10700"));
+    EXPECT_EQ(replay.days[2].close, m("10720"));
+  };
+  // A $25,000 deposit today: the finished days are still measured from the first $10,000.
+  auto e = recorded;
+  const auto shift = [](EvaluationDay& day, Money by) {
+    for (auto* value : {&day.open_equity, &day.close_equity, &*day.low_equity, &*day.high_equity}) *value = *value + by;
+  };
+  const auto shift_today = [&](Money by) {
+    for (auto* value : {&e.starting_balance, &e.day_open_equity, &*e.day_low_equity, &*e.day_high_equity}) *value = *value + by;
+  };
+  shift_today(m("25000"));
+  check(e, m("35720"), {{e.day, m("25000")}});
+  // A $5,000 withdrawal on the second day, and that deposit today.
+  e = recorded;
+  shift(e.days[1], m("-5000"));
+  shift_today(m("20000"));
+  check(e, m("30720"), {{e.days[1].day, m("-5000")}, {e.day, m("25000")}});
+}
+
+TEST(PropRules, ARulesReplayAfterATransferMatchesTheRulesOnTheSameTrades) {
+  ScriptedMarket f;
+  TradingSession s(config({}), f.time);
+  f.seed(s);
+  profit_day(s, f, "200");
+  next_day(s, f, {2026, 9, 23});
+  profit_day(s, f, "-100");
+  next_day(s, f, {2026, 9, 24});
+  AccountRules rules;
+  rules.max_drawdown = m("500");
+  rules.profit_target = m("1000");
+  const auto replayed = [&] {
+    const auto snapshot = s.snapshot();
+    ReplayActivity activity;
+    for (const auto& flow : snapshot->cash_flows) activity.transfers.push_back({flow.day, flow.amount});
+    return replay_rules(snapshot->evaluation, plan_inputs(*snapshot), activity, m("10000"), rules);
+  };
+  const auto before = replayed();
+  ASSERT_EQ(before.status, EvaluationStatus::Active) << before.message;
+  for (const auto* amount : {"5000", "-9000"}) {
+    ASSERT_TRUE(s.transfer_cash(amount, m(amount), f.time).decision.ok());
+    const auto after = replayed();
+    EXPECT_EQ(after.status, EvaluationStatus::Active) << after.message;
+    ASSERT_EQ(after.days.size(), before.days.size());
+    for (std::size_t i = 0; i < after.days.size(); ++i) {
+      EXPECT_EQ(after.days[i].close, before.days[i].close);
+      EXPECT_EQ(after.days[i].floor, before.days[i].floor);
+    }
+  }
+}
+
+TEST(PropRules, AnAccountThatGrewReplaysItsOwnRulesToItsOwnDecision) {
+  ScriptedMarket f;
+  AccountRules rules;
+  rules.plan = "Growing";
+  rules.phase = Phase::Funded;
+  rules.max_drawdown = m("1000");
+  rules.daily_loss_limit = m("500");
+  rules.drawdown_mode = DrawdownMode::EndOfDay;
+  rules.lock_balance = m("10000");
+  rules.payouts.qualifying_profit = m("50");
+  rules.payouts.qualifying_days = 1;
+  rules.payouts.withdrawal_percent = 50;
+  rules.payouts.split_percent = 80;
+  rules.payouts.minimum = m("10");
+  rules.size_scaling = SizeScaling{5, 0, 2, 25, m("20000")};
+  TradingSession s(config(rules), f.time);
+  f.seed(s);
+  // $300 a day: a review every second day grows 10,000 by 2,500, twice.
+  int number = 0;
+  for (const auto day : {md::Date{2026, 9, 23}, md::Date{2026, 9, 24}, md::Date{2026, 9, 25}, md::Date{2026, 9, 28}, md::Date{2026, 9, 29}}) {
+    profit_day(s, f, ++number % 2 ? "400" : "300");
+    next_day(s, f, day);
+  }
+  const auto snapshot = s.snapshot();
+  const auto& e = snapshot->evaluation;
+  ASSERT_EQ(e.size_scaling->history.size(), 2U);
+  ASSERT_EQ(e.starting_balance, m("15000"));
+  ASSERT_NE(s.config().rules.max_drawdown, rules.max_drawdown);
+  const auto replay = replay_rules(e, plan_inputs(*snapshot), {}, m("10000"), rules);
+  EXPECT_EQ(replay.status, e.status) << replay.message;
+  ASSERT_EQ(replay.days.size(), e.days.size() + 1);
+  for (std::size_t i = 0; i < e.days.size(); ++i) {
+    EXPECT_EQ(replay.days[i].close, e.days[i].close_equity) << i;
+    EXPECT_EQ(replay.days[i].floor, e.days[i].floor) << i;
+  }
+  EXPECT_EQ(replay.days.back().close, snapshot->equity);
+  EXPECT_EQ(replay.days.back().floor, e.floor);
+  // A set without growth moves from its own start by the trades alone.
+  auto fixed = rules;
+  fixed.size_scaling.reset();
+  const auto plain = replay_rules(e, plan_inputs(*snapshot), {}, m("10000"), fixed);
+  EXPECT_EQ(plain.status, EvaluationStatus::Active) << plain.message;
+  EXPECT_EQ(plain.days.back().close, snapshot->equity - m("5000"));
+}
+
+TEST(PropRules, ARulesReplayLockLeavesTheSetFlatAtItsLevel) {
+  // Day one realises $200 and carries a $550 open loss through the set's lock, 300 below
+  // the open; the account closes that position two days later, 100 better.
+  Evaluation e = recorded_attempt();
+  e.days = {e.days[0], e.days[1]};
+  auto& first = e.days[0];
+  first.open_equity = m("10000"); first.low_equity = m("9600"); first.high_equity = m("10200");
+  first.high_at = md::new_york_to_utc(first.day, 10, 0);
+  first.close_equity = m("9650"); first.realised = m("200");
+  auto& second = e.days[1];
+  second.open_equity = m("9650"); second.low_equity = m("9640"); second.high_equity = m("9710");
+  second.close_equity = m("9700"); second.realised = {};
+  e.day_open_equity = m("9700"); e.day_low_equity = m("9690"); e.day_high_equity = m("9760");
+  e.day_open_realised = m("200");
+  const PlanInputs now{m("9750"), m("9750"), m("-250"), true, md::new_york_to_utc(e.day, 12, 0)};
+  AccountRules rules;
+  rules.daily_loss_limit = m("300");
+  rules.max_drawdown = m("400");
+  rules.drawdown_mode = DrawdownMode::Static;
+  rules.drawdown_basis = DrawdownBasis::Balance;
+  auto replay = replay_rules(e, now, {}, m("10000"), rules);
+  // The lock closed the position at 9,700: its loss is in the closed balance that day
+  // and none of what the account realised of it later is the set's.
+  EXPECT_EQ(replay.status, EvaluationStatus::Active) << replay.message;
+  EXPECT_EQ(replay.locked_days, std::vector<md::Date>{first.day});
+  EXPECT_EQ(replay.closest_floor, m("100"));
+  ASSERT_EQ(replay.days.size(), 3U);
+  EXPECT_EQ(replay.days[0].close, m("9700"));
+  EXPECT_EQ(replay.days[1].close, m("9750"));
+  EXPECT_EQ(replay.days[2].close, m("9800"));
+  // The $200 closed before the lock was lost in it: a $150 balance target is not met by
+  // an equity below the start.
+  rules.max_drawdown = m("1000");
+  rules.profit_target = m("150");
+  rules.profit_basis = ProfitBasis::Balance;
+  replay = replay_rules(e, now, {}, m("10000"), rules);
+  EXPECT_EQ(replay.status, EvaluationStatus::Active) << replay.message;
+}
+
+TEST(PropRules, PassOddsKeepAFloorAPayoutFixed) {
+  // After a $3,000 payout from 56,000, `starting_balance` holds the 50,500 floor through new highs.
+  Evaluation e;
+  e.starting_balance = m("50000");
+  e.peak = e.day_open_equity = e.day_close_equity = m("53000");
+  e.floor = m("50500");
+  e.floor_locked = true;
+  e.day = {2026, 9, 1};
+  Payout payout;
+  payout.number = 1;
+  payout.amount = m("3000");
+  payout.day = e.day;
+  e.payouts = {payout};
+  AccountRules rules;
+  rules.phase = Phase::Funded;
+  rules.max_drawdown = m("2500");
+  rules.payouts.withdrawal_percent = 50;
+  rules.payouts.split_percent = 80;
+  rules.payouts.after_payout = PayoutFloor::StartingBalance;
+  std::vector<EvaluationDay> history;
+  for (int i = 0; i < 10; ++i) {
+    EvaluationDay day;
+    day.day = md::date_from_days(md::days_since_epoch({2026, 8, 3}) + i);
+    day.open_equity = day.close_equity = day.low_equity.emplace(m("53000"));
+    day.high_equity = m("55600");
+    day.high_at = md::new_york_to_utc(day.day, 10, 0);
+    day.low_at = md::new_york_to_utc(day.day, 14, 0);
+    history.push_back(day);
+  }
+  // Every day gives back 2,600 from its high: a trailing floor would fail each path.
+  const auto odds = pass_odds(e, rules, m("53000"), history, 6, 200, 7);
+  EXPECT_EQ(odds.fail, 0.0);
+  EXPECT_EQ(odds.neither, 1.0);
+  e.payouts.clear();
+  e.floor_locked = false;
+  EXPECT_EQ(pass_odds(e, rules, m("53000"), history, 6, 200, 7).fail, 1.0);
+}
+
 TEST(PropRules, ARulesReplayCountsMicroscalpingByRoundTripAsTheReducerDoes) {
   const auto e = recorded_attempt();
   const PlanInputs now{m("10720"), m("10720"), m("700"), true, md::new_york_to_utc(e.day, 12, 0)};

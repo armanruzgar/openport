@@ -31,3 +31,10 @@ it("leaves out floor and margin for an analysis portfolio, which is not an accou
   expect(html).not.toContain("Floor breach")
   expect(html).not.toContain("working orders")
 })
+it("names a move left out as an undeclared split", () => {
+  const tail = { complete: true, observations: 40, var95: 120, es95: 150, var99: null, es99: null,
+    tail99_reason: "Needs at least 100 observations; 40 available", first: "2026-07-01", last: "2026-08-26" }
+  const html = renderToStaticMarkup(<StressResultPanel account={false}
+    data={{ sticky_strike: { ...tail, suspected_splits: ["2026-08-10"] }, atm_vol_change: tail, stress: [] }} />)
+  expect(html).toContain("Left out the move on 2026-08-10")
+})

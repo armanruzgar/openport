@@ -170,8 +170,10 @@ Mfiv model_free_iv(const SliceMetrics& slice) {
   wing(-1, out.lower_stop); wing(1, out.upper_stop);
   out.truncated = out.lower_stop == "window" || out.upper_stop == "window";
   if (american) {
-    out.eep = corrected == 0 ? "unavailable" : raw == 0 ? "removed" : "partial";
-    out.proxy = raw > 0;
+    // A carry held at its bound removed a premium the market did not price.
+    const bool whole = raw == 0 && !slice.carry_clamped;
+    out.eep = corrected == 0 ? "unavailable" : whole ? "removed" : "partial";
+    out.proxy = !whole;
   }
   std::sort(strip.begin(), strip.end());
   out.strikes = strip.size();
@@ -392,11 +394,32 @@ md::Timestamp event_boundary(const EventLabel& event) {
   // Before the open, so an AM settlement at 09:30 already reflects it.
   return md::new_york_to_utc(event.date, 9, 30) - 1;
 }
-double business_weight(md::Timestamp from, md::Timestamp to) {
+/// The unexpired expiries in time order. An AM series stands in the chain until its
+/// settlement at the open, but has not traded since the evening before: without a
+/// variance of either kind it is left out, so the intervals on both sides of it join.
+std::vector<std::size_t> expiry_order(const UnderlyingMetrics& metrics, const VolatilityMetrics& volatility) {
+  std::vector<std::size_t> order;
+  for (std::size_t i = 0; i < metrics.slices.size() && i < volatility.expiries.size(); ++i) {
+    const auto& slice = metrics.slices[i];
+    if (slice.expiry_time <= metrics.as_of) continue;
+    const auto& expiry = volatility.expiries[i];
+    if (!std::isfinite(expiry.mfiv.variance) && !std::isfinite(expiry.smile.atm) &&
+        slice.expiry_time == md::new_york_to_utc(slice.expiry, 9, 30)) {
+      md::OptionContract contract;
+      contract.expiry = slice.expiry;
+      contract.settlement = md::Settlement::AM;
+      if (metrics.as_of >= contract.last_trade_time()) continue;
+    }
+    order.push_back(i);
+  }
+  std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) { return metrics.slices[a].expiry_time < metrics.slices[b].expiry_time; });
+  return order;
+}
+}
+double business_sessions(md::Timestamp from, md::Timestamp to) {
   double result = 0;
   for (const auto& [date, weight] : session_weights(from, to)) { (void)date; result += weight; }
   return result;
-}
 }
 md::Date event_session(const EventLabel& event) {
   auto date = event.timing == "exact" ? md::new_york_time(event.time).date : event.date;
@@ -409,10 +432,7 @@ md::Date event_session(const EventLabel& event) {
 std::vector<EventVolatility> event_volatility(const UnderlyingMetrics& metrics,
     const VolatilityMetrics& volatility, std::span<const EventLabel> events) {
   std::vector<EventVolatility> out;
-  std::vector<std::size_t> order;
-  for (std::size_t i = 0; i < metrics.slices.size() && i < volatility.expiries.size(); ++i)
-    if (metrics.slices[i].expiry_time > metrics.as_of) order.push_back(i);
-  std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) { return metrics.slices[a].expiry_time < metrics.slices[b].expiry_time; });
+  const auto order = expiry_order(metrics, volatility);
   for (const auto& event : events) {
     const auto boundary = event_boundary(event);
     if (boundary <= metrics.as_of) continue;
@@ -437,8 +457,8 @@ std::vector<EventVolatility> event_volatility(const UnderlyingMetrics& metrics,
     result.proxy = fallback || a.mfiv.proxy || b.mfiv.proxy;
     result.truncated = !fallback && (a.mfiv.truncated || b.mfiv.truncated);
     result.forward = far.forward.forward;
-    const auto na = business_weight(metrics.as_of, near.expiry_time);
-    const auto nb = na + business_weight(near.expiry_time, far.expiry_time);
+    const auto na = business_sessions(metrics.as_of, near.expiry_time);
+    const auto nb = na + business_sessions(near.expiry_time, far.expiry_time);
     const auto competing = std::count_if(events.begin(), events.end(), [&](const auto& other) {
       const auto time = event_boundary(other);
       return time > metrics.as_of && time < far.expiry_time;
@@ -480,12 +500,7 @@ ImpliedMoves implied_moves(const UnderlyingMetrics& metrics, const VolatilityMet
       move.label += (move.label.empty() ? "" : "; ") + event.label;
     out.sessions.push_back(std::move(move));
   }
-  std::vector<std::size_t> order;
-  for (std::size_t i = 0; i < metrics.slices.size() && i < volatility.expiries.size(); ++i)
-    if (metrics.slices[i].expiry_time > metrics.as_of) order.push_back(i);
-  std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
-    return metrics.slices[a].expiry_time < metrics.slices[b].expiry_time;
-  });
+  const auto order = expiry_order(metrics, volatility);
   md::Timestamp previous_time = metrics.as_of;
   // The previous expiry's total variance on each basis, zero at market time. An
   // interval is differenced on one basis at both ends, as event_volatility solves:

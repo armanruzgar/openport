@@ -160,6 +160,7 @@ HistoricalRisk historical_risk(const Ledger& ledger, const Valuations& valuation
   using Pair = std::pair<md::Date, md::Date>;
   struct Move { double percent; std::optional<double> vol; };
   std::map<std::string, std::map<Pair, Move>> moves;
+  std::set<md::Date> splits;
   const auto held = held_underlyings(ledger);
   if (held.empty()) return {};
   const auto today = md::new_york_time(now).date;
@@ -179,6 +180,7 @@ HistoricalRisk historical_risk(const Ledger& ledger, const Valuations& valuation
       for (auto day = md::days_since_epoch(a.date) + 1; consecutive && day < md::days_since_epoch(b.date); ++day)
         if (md::stock_session(md::new_york_to_utc(md::date_from_days(day), 12, 0)).open) consecutive = false;
       if (!consecutive) continue;
+      if (b.split) { splits.insert(b.date); continue; }
       Move move{100 * (b.close / a.close - 1), {}};
       if (a.atm_iv && b.atm_iv && std::isfinite(*a.atm_iv) && std::isfinite(*b.atm_iv) && *a.atm_iv > 0 && *b.atm_iv > 0)
         move.vol = 100 * (*b.atm_iv - *a.atm_iv);
@@ -210,6 +212,8 @@ HistoricalRisk historical_risk(const Ledger& ledger, const Valuations& valuation
   HistoricalRisk result{loss_quantiles(std::move(sticky)), loss_quantiles(std::move(vol))};
   result.sticky_strike.first = first; result.sticky_strike.last = last;
   result.atm_vol_change.first = vol_first; result.atm_vol_change.last = vol_last;
+  result.sticky_strike.suspected_splits.assign(splits.begin(), splits.end());
+  result.atm_vol_change.suspected_splits = result.sticky_strike.suspected_splits;
   return result;
 }
 }  // namespace openport::trading

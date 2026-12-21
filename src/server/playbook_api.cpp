@@ -51,7 +51,8 @@ std::uint64_t uint_parameter(const json& parameters, const char* key, std::uint6
 /// A fresh attempt at `rules` from `balance`, for the odds of a program step not yet started.
 trading::Evaluation fresh_attempt(const trading::Evaluation& current, const trading::AccountRules& rules, trading::Money balance) {
   trading::Evaluation e;
-  e.started = current.started;
+  // From the projection's first day: its calendar rules run from its own start.
+  e.started = md::new_york_to_utc(md::date_from_days(md::days_since_epoch(current.day) + 1), 10, 0);
   e.day = current.day;
   e.starting_balance = e.peak = e.day_open_equity = e.day_close_equity = balance;
   e.floor = trading::evaluation_floor(rules, balance, e.floor_locked, balance);
