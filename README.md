@@ -4,10 +4,11 @@
 
 [![OpenPort, the open-source options trading simulator: practise prop-style evaluations on option chains, with analytics you can check](site/social-preview.png)](https://openport.markets/)
 
-> **This page and `docs/` describe openport 0.6.0.** Homebrew and Docker install the
-> newest version on the [releases page](https://github.com/armanruzgar/openport/releases),
-> which is 0.5.1 until 0.6.0 is listed there. `openportd --version` prints the version you
-> have (with Docker, `docker run --rm ghcr.io/armanruzgar/openport --version`);
+> **This page and `docs/` describe openport 0.6.0**, the version Homebrew and the
+> [releases page](https://github.com/armanruzgar/openport/releases) install. The published
+> Docker image is still 0.5.1 until 0.6.0's is up; `docker build -t openport .` builds
+> 0.6.0. `openportd --version` prints the version you have (with Docker,
+> `docker run --rm ghcr.io/armanruzgar/openport --version`);
 > 0.5.1's documentation is [at its tag](https://github.com/armanruzgar/openport/tree/v0.5.1).
 >
 > **Cboe's free feed does not work at present.** Since 20 November 2026 Cboe has refused
@@ -116,12 +117,11 @@ openportd --print-url --open --write-token-file "$(brew --prefix)/var/openport/w
 
 The last command opens the terminal with its saved token. The service's own flags and
 provider keys go in [two settings files](docs/install.md#homebrew). For a foreground
-session instead, stop the service and name the terminal's files, which 0.5.1 does not
-find by itself:
+session instead, stop the service first:
 
 ```bash
 brew services stop openport
-openportd --open --web-root "$(brew --prefix)/opt/openport/share/openport/web"
+openportd --open
 ```
 
 Anywhere with Docker:

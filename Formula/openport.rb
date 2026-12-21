@@ -1,7 +1,7 @@
 class Openport < Formula
   desc "Options analytics and paper-trading simulator"
   homepage "https://github.com/armanruzgar/openport"
-  version "0.5.1"
+  version "0.6.0"
   license "MIT"
 
   depends_on :macos
@@ -9,12 +9,12 @@ class Openport < Formula
   on_arm do
     # The release archive's programs need macOS 15 or later (OPENPORT_MACOS_FLOOR).
     depends_on macos: :sequoia
-    url "https://github.com/armanruzgar/openport/releases/download/v0.5.1/openport-0.5.1-darwin-arm64.tar.gz"
-    sha256 "2757841951a36a24c6d90f0ba1e9ae018b5440fc5d3f3366cceb634be733712c"
+    url "https://github.com/armanruzgar/openport/releases/download/v0.6.0/openport-0.6.0-darwin-arm64.tar.gz"
+    sha256 "d531aebe22e67907454a9df205a396830997ae713bcdfb6b0115686240b1047b"
   end
 
   on_intel do
-    url "https://github.com/armanruzgar/openport.git", tag: "v0.5.1"
+    url "https://github.com/armanruzgar/openport.git", tag: "v0.6.0"
     depends_on "cmake" => :build
     depends_on "node" => :build
     depends_on "boost" => :build
