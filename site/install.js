@@ -9,7 +9,7 @@
     command.querySelector('code').textContent = brew
       ? document.getElementById('homebrew-command').content.textContent.trim() : docker.command;
     command.setAttribute('aria-label', brew ? 'Homebrew quick start' : 'Docker quick start');
-    if (brew) description.textContent = 'On macOS, Homebrew installs the Apple Silicon archive or builds from source on Intel. The last command opens the terminal with its saved token. Accounts and chart history stay in Homebrew’s var/openport directory. The default feed is Cboe’s free 15-minute delayed data; the demo market uses simulated prices.';
+    if (brew) description.textContent = 'On macOS, Homebrew installs the Apple Silicon archive or builds from source on Intel. The last command opens the terminal with its saved token. Start a day of the demo market under Replay: its prices are simulated, and it needs no key and no market data. Accounts and chart history stay in Homebrew’s var/openport directory. For market quotes, connect your own provider: Cboe’s free delayed feed, the default, has refused OpenPort’s requests since 20 November 2026.';
     else description.innerHTML = docker.description;
     panel.setAttribute('aria-labelledby', tab.id);
     for (const item of tabs) {

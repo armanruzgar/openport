@@ -21,9 +21,10 @@
   syncTheme();
   systemLight.addEventListener('change', syncTheme);
 
-  /* Tape: simulated prints at a fixed snapshot of real quotes (tape-data.js).
-     Each contract starts from Cboe's delayed closing bid and ask and moves with
-     its delta and gamma as spot drifts. A buy lifts the ask; a sell hits the bid. */
+  /* Tape: simulated prints at generated quotes from OpenPort's own demo market
+     (tape-data.js), never a provider's data. Each contract starts from the demo's bid
+     and ask and moves with its delta and gamma as spot drifts. A buy lifts the ask; a
+     sell hits the bid. */
   let pinned = false, hover = false;
   const paused = () => hover || pinned;
   const CH = window.CHAINS;
@@ -36,23 +37,38 @@
     ];
     // Title case, so a day before OCT never reads as 120CT in a font whose zero is unslashed.
     const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    // Whether US options are closed on a Friday: Good Friday (Gauss's Easter, 1900 to 2099),
+    // or a fixed holiday that falls on it or, New Year's Day apart, on the Saturday after.
+    function closed(friday) {
+      const y = friday.getFullYear(), d = (19 * (y % 19) + 24) % 30, e = (2 * (y % 4) + 4 * (y % 7) + 6 * d + 5) % 7;
+      const early = e === 6 && (d === 29 || (d === 28 && y % 19 > 10)) ? 7 : 0;
+      const on = (date, days) => days.includes(`${date.getMonth() + 1}/${date.getDate()}`);
+      return +friday === +new Date(y, 2, 20 + d + e - early) || on(friday, ['1/1', '6/19', '7/4', '12/25'])
+        || on(new Date(y, friday.getMonth(), friday.getDate() + 1), ['6/19', '7/4', '12/25']);
+    }
+    // The quotes name their expiry 0 or 1: the next two weeklies after today, on a Friday or
+    // on the Thursday before a closed one, so the tape never shows an expiry that has passed.
+    const today = new Date(), weeklies = [];
+    for (let n = 1; weeklies.length < 2; n++) {
+      const day = ahead => new Date(today.getFullYear(), today.getMonth(), today.getDate() + ahead);
+      if (day(n).getDay() !== 5) continue;
+      const expiry = closed(day(n)) ? day(n - 1) : day(n);
+      if (expiry > today) weeklies.push(String(expiry.getDate()).padStart(2, '0') + MONTHS[expiry.getMonth()]);
+    }
     for (const s of SYMBOLS) {
       const c = CH[s.root];
       s.spot0 = c.spot;
       s.x = 0;
       s.quotes = c.quotes.map(([exp, K, cp, bid, ask, iv, delta, gamma, vol]) => ({
-        s, exp: exp.slice(4) + MONTHS[+exp.slice(2, 4) - 1], K, put: cp === 'P',
+        s, exp: weeklies[exp], K, put: cp === 'P',
         mid: (bid + ask) / 2, half: (ask - bid) / 2, iv, delta, gamma, w: Math.pow(vol + 20, 0.7),
       }));
       s.total = s.quotes.reduce((a, q) => a + q.w, 0);
     }
-    const asof = new Date(CH.SPY.last.slice(0, 10) + 'T12:00:00Z');
-    const day = asof.toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' });
-    const date = asof.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
     // With reduced motion the tape stays a still snapshot, so there is nothing to pause.
-    note.textContent = `# simulated prints at Cboe’s delayed closing quotes, ${day} ${date}.` + (reduce ? ' Held still for reduced motion.' : ' Hover to pause.');
+    if (reduce) note.textContent = note.textContent.replace('Hover to pause.', 'Held still for reduced motion.');
 
-    // The clock runs through the last minutes of that session; options on all three trade until 16:15 ET.
+    // The clock runs through a session's last minutes; options on all three trade until 16:15 ET.
     const OPEN = (15 * 3600 + 52 * 60) * 1000, END = (16 * 3600 + 14 * 60 + 59) * 1000;
     let r = 0, sim = OPEN, last = performance.now(), queue = [];
     const gauss = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
@@ -195,7 +211,7 @@
   const COMMANDS = {
     help(res) {
       const rows = [
-        ['install', 'Docker or Homebrew, no key needed'],
+        ['install', 'Docker or Homebrew'],
         ['demo', 'Play the 15 s trading demo'],
         ['tape', 'Show the simulated options tape'],
         ['pause', 'Pause or resume the tape'],
@@ -209,7 +225,7 @@
     },
     install(res) {
       const brew = $('install-homebrew').getAttribute('aria-selected') === 'true';
-      res.innerHTML = `# Needs ${brew ? 'Homebrew on macOS' : 'Docker'}. Cboe’s free 15-minute delayed feed, no key.\n`
+      res.innerHTML = `# Needs ${brew ? 'Homebrew on macOS' : 'Docker'}. The demo market, under Replay, needs no key: its prices are simulated.\n`
         + `<code>${installCommand()}</code><button class="copy" type="button" data-copy>copy</button>\n`
         + (brew ? '# The last command opens the terminal with its saved token.' : '# Then open the http://localhost:8080/#token=… link it prints.');
     },
@@ -224,7 +240,7 @@
       tape.hidden = note.hidden = false;
       hintTape.hidden = true;
       pinned = false;
-      res.textContent = 'Simulated prints at Cboe’s delayed closing quotes for SPXW, SPY and QQQ. Sides and sizes are random.'
+      res.textContent = 'Simulated prints for SPXW, SPY and QQQ. The quotes are generated by OpenPort’s demo market, not real prices; sides and sizes are random.'
         + (reduce ? ' The tape is held still because your system asks for reduced motion.' : '');
     },
     pause(res) {

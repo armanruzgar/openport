@@ -5,18 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <title>OpenPort — The open-source options trading simulator</title>
-  <meta name="description" content="Practise prop-style evaluations on real option chains with OpenPort. Self-hosted analytics and simulated trading, starting with Cboe's free delayed data.">
+  <meta name="description" content="Practise prop-style evaluations on option chains from your own data provider, or on OpenPort's simulated demo market. Self-hosted analytics and simulated trading.">
   <link rel="canonical" href="https://openport.markets/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="OpenPort">
   <meta property="og:title" content="OpenPort — The open-source options trading simulator">
-  <meta property="og:description" content="Practise prop-style evaluations on real option chains, with analytics you can check. Self-hosted. Your keys, your data.">
+  <meta property="og:description" content="Practise prop-style evaluations on option chains, with analytics you can check. Self-hosted. Your keys, your data.">
   <meta property="og:url" content="https://openport.markets/">
   <meta property="og:image" content="https://openport.markets/social-preview.png">
   <meta property="og:image:alt" content="OpenPort options analytics and simulated trading terminal">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="OpenPort — The open-source options trading simulator">
-  <meta name="twitter:description" content="Practise prop-style evaluations on real option chains, with analytics you can check. Self-hosted. Your keys, your data.">
+  <meta name="twitter:description" content="Practise prop-style evaluations on option chains, with analytics you can check. Self-hosted. Your keys, your data.">
   <meta name="twitter:image" content="https://openport.markets/social-preview.png">
   <meta name="twitter:image:alt" content="OpenPort options analytics and simulated trading terminal">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230a0a0a'/%3E%3Cpath d='M22 17H16V47H22M42 17H48V47H42' fill='none' stroke='%232cc76f' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%232cc76f'/%3E%3C/svg%3E">
@@ -46,8 +46,8 @@
         <div id="tape-head" class="tape-head"></div>
         <div class="tape-win"><div id="tape-rows"></div></div>
       </div>
-      <p id="tape-note" class="note" hidden># simulated prints at Cboe’s delayed closing quotes. Hover to pause.</p>
-      <noscript><p class="note">Practise prop-style evaluations on real option chains. <a href="#quick-start">Install it with one command.</a></p></noscript>
+      <p id="tape-note" class="note" hidden># simulated prints from OpenPort’s demo market, not real prices. Hover to pause.</p>
+      <noscript><p class="note">Practise prop-style evaluations on option chains. <a href="#quick-start">Install it with one command.</a></p></noscript>
       <div id="out" class="out" aria-live="polite"></div>
       <form id="prompt" class="prompt" autocomplete="off" data-js hidden>
         <label for="cmd"><span aria-hidden="true">~ $</span><span class="sr-only">Command</span></label>
@@ -89,7 +89,7 @@
           <button class="key" type="button" data-copy data-js hidden><kbd aria-hidden="true">[c]</kbd><span>Copy</span></button>
         </div>
         <p id="copy-status" class="copy-status" role="status" aria-live="polite"></p>
-        <p id="install-description">With Docker installed, this starts Cboe’s free 15-minute delayed feed for SPX, SPY, QQQ, IWM and DIA. No key needed. Open the link it prints, <code>http://localhost:8080/#token=…</code>. The volume keeps your accounts and chart history between runs. When nothing is trading, choose the demo market’s simulated prices.</p>
+        <p id="install-description">With Docker installed, this starts OpenPort. Open the link it prints, <code>http://localhost:8080/#token=…</code>, then start a day of the demo market under Replay: its prices are simulated, and it needs no key and no market data. The volume keeps your accounts and chart history between runs. For market quotes, connect your own provider: Cboe’s free delayed feed, the default, has refused OpenPort’s requests since 20 November 2026.</p>
         <template id="homebrew-command">brew tap armanruzgar/openport https://github.com/armanruzgar/openport
 brew install openport
 brew services start openport
@@ -105,7 +105,7 @@ openportd --print-url --open --write-token-file "$(brew --prefix)/var/openport/w
       <p class="addr">00000300<b>Simulator</b></p>
       <div class="body">
         <h2 id="evaluation-title">Trade like an evaluation</h2>
-        <p>Practise prop-style evaluations on real option chains. Orders fill against displayed quotes.</p>
+        <p>Practise prop-style evaluations on option chains. Orders fill against displayed quotes.</p>
         <dl class="kv">
           <div><dt>rules</dt><dd>daily loss · static or trailing floor · consistency · minimum days and trades</dd></div>
           <div><dt>custom plans</dt><dd>flat times · news · holding · instruments · opening hours</dd></div>
@@ -116,7 +116,7 @@ openportd --print-url --open --write-token-file "$(brew --prefix)/var/openport/w
           <div><dt>flatten</dt><dd>spreads close as one order · limit flatten overnight and in curb</dd></div>
           <div><dt>accounts</dt><dd>cash · IRA · margin · strategy or portfolio margin · fill models · itemized fees</dd></div>
         </dl>
-        <p>On the default delayed feed, a pass is practice, not proof: a real-time chart shows where the market went next. Funded plans stay hidden in the terminal unless already funded or explicitly enabled; OpenPort funds no one.</p>
+        <p>On a delayed feed, a pass is practice, not proof: a real-time chart shows where the market went next. Funded plans stay hidden in the terminal unless already funded or explicitly enabled; OpenPort funds no one.</p>
         <a class="more" href="https://github.com/armanruzgar/openport/blob/main/docs/paper-trading.md">Rules, fills and simulation limits ↗</a>
       </div>
     </section>
@@ -163,7 +163,7 @@ openportd --print-url --open --write-token-file "$(brew --prefix)/var/openport/w
         <h2 id="ownership-title">Your data stays yours</h2>
         <p>One C++20 binary runs the feed, analytics, simulator and web terminal. Self-host it with your own keys. Your data and trades stay on your machine unless you enable external notifications.</p>
         <dl class="kv">
-          <div><dt>free</dt><dd>Cboe, 15-minute delayed</dd></div>
+          <div><dt>no key</dt><dd>demo market, simulated prices · Cboe’s delayed feed has refused OpenPort since 20 November 2026</dd></div>
           <div><dt>adapters</dt><dd>Databento · Massive · ThetaData · Tradier · tastytrade · Schwab · Alpaca · Interactive Brokers market data</dd></div>
           <div><dt>scripting</dt><dd>OpenAPI contract · Python client · MCP server</dd></div>
           <div><dt>alerts</dt><dd>in the terminal · Discord · Telegram · ntfy · webhook</dd></div>
@@ -177,11 +177,11 @@ openportd --print-url --open --write-token-file "$(brew --prefix)/var/openport/w
       <p class="addr">00000700<b>Terminal</b></p>
       <div class="body">
         <h2 id="screenshots-title">From the chain to the whole book</h2>
-        <p>Recorded views of the terminal, not a live feed. All trading and P&amp;L are simulated.</p>
+        <p>Recorded views of the terminal on its demo market. All prices, trading and P&amp;L are simulated.</p>
         <div class="shots">
           <figure class="wide">
-            <a href="screenshots/trade-dark.png"><img src="screenshots/trade-dark.png" width="1440" height="900" loading="lazy" alt="Trade view in dark theme: SPX five-minute candles, option chain and simulated order ticket on Cboe’s delayed data."></a>
-            <figcaption><b>Trade.</b> The underlying’s chart, option chain and order ticket together. Cboe delayed data; simulated trading.</figcaption>
+            <a href="screenshots/trade-dark.png"><img src="screenshots/trade-dark.png" width="1440" height="900" loading="lazy" alt="Trade view in dark theme: SPX five-minute candles and option chain on the simulated demo market."></a>
+            <figcaption><b>Trade.</b> The underlying’s chart and option chain together. Demo market; simulated prices.</figcaption>
           </figure>
           <figure>
             <a href="screenshots/volatility-light.png"><img src="screenshots/volatility-light.png" width="1440" height="900" loading="lazy" alt="Volatility view in light theme with SPX smiles, term structure and parity forwards."></a>
