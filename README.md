@@ -49,7 +49,7 @@ command with the [quick start](#quick-start).
 - **A prop-firm-style simulator**: orders fill against the quotes the feed displays,
   under evaluation rules, with optional latency and simulated size impact, and a
   hash-chained journal that survives restarts.
-- **2,307 C++, 1,420 web and 253 Python tests** (CI, 13 November 2026), built with
+- **2,383 C++, 1,501 web and 354 Python tests** (21 December 2026), built with
   GCC 13 on Ubuntu and Apple Clang on macOS, warnings as errors.
 
 Timings are medians on an Apple M2 Max: the IV solve from `openport_bench`, and the SPX

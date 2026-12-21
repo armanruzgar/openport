@@ -1,11 +1,11 @@
 Notable changes in each release. Older releases: https://github.com/armanruzgar/openport/releases.
 
-## 0.6.0 (2026-11-13)
+## 0.6.0 (2026-12-21)
 
 Fixes for 435 problems found in a full audit, among them crashes, hangs and lost data in the
 server, fills and evaluation rules that could decide an account wrongly, and gaps at the
 public-demo boundary; underlyings added while openportd runs; and a notification history.
-Recorded runs keep verifying: changed reducer behaviour is gated behind replay drivers 7 to 13.
+Recorded runs keep verifying: changed reducer behaviour is gated behind replay drivers 7 to 14.
 
 ### Upgrading
 
@@ -56,10 +56,212 @@ Recorded runs keep verifying: changed reducer behaviour is gated behind replay d
   of irregular legs that needs more gets the bounded allocator's requirement. Runs
   recorded with drivers 1–12 still pass `--verify-run` with their original
   requirements; like driver 12's, they can no longer be resumed or restarted.
+- **Replay driver 14.** New reproducible runs record driver 14, which applies the
+  closing-order, margin, payout and floor fixes from the December audit below. Runs
+  recorded with drivers 1–13 still pass `--verify-run` as they were recorded; like
+  driver 13's, they can no longer be resumed or restarted. A run on `--american-model
+  bs2002` can verify differently (below).
+- **Naked index shorts need less margin.** SPX, XSP, NDX, RUT and other broad-based
+  indexes hold 15% of the index instead of 20%, so an account can hold more of them
+  than before.
 - **Kill-switch and reset reasons are short text.** `POST /api/risk/kill` and
   `POST /api/account/reset` now refuse a `reason` over 200 bytes or with control
   characters (400 `INVALID_REQUEST`); a script that sent long or multi-line reasons
   must shorten them.
+
+### Fixes from the December audit
+
+A second full audit, on 21 December 2026, found these.
+
+#### Orders and closing
+
+- **Closing orders end with the position they close.** When a rule, an exercise, an
+  early assignment or a share delivery closed a position, a resting order that would
+  have closed it stayed working and could open a new one. It now shrinks with the
+  position or ends with `POSITION_CLOSED`.
+- **A share bracket follows its shares.** Its stop and target shrink as soon as shares
+  are sold and end with them, so they never sell shares bought later.
+- **A chained order that fails no longer stops the account.** An EXTO order whose
+  product had no session left threw as it was placed, which lost the parent's fill and
+  disabled the account until a restart. It is refused with `SESSION_CLOSED`, and any
+  chained order that cannot be placed is recorded as its own rejected order.
+- **One bad market batch stops an account only until a good one.** A failed journal
+  still stops it for good.
+- **Retrying a close the account resized answers with the original order** instead of
+  `DUPLICATE_CLIENT_ID`.
+- **A refused Flatten close records when it ended.**
+- **Working share orders block a payout,** as open option orders do.
+
+#### Margin, rules and analytics
+
+- **Naked shorts on broad-based indexes hold 15%.** SPX, XSP, NDX, RUT, DJX and the
+  like hold 15% of the index, as FINRA Rule 4210 sets, not 20%. VIX, ETFs and stocks
+  keep 20%, and older runs keep their margin.
+- **Comparing rule sets leaves out capital.** Deposits, withdrawals and account-size
+  growth no longer count as profit or loss, and an account's own rules replay to its
+  own decision. A daily lock leaves the set flat at the lock's level, so later days no
+  longer carry a position it would have closed.
+- **Pass odds keep a drawdown floor that a payout fixed** instead of letting it trail
+  again, and a new attempt's time limit starts on the projection's first day, not when
+  the current attempt began.
+- **A payout that moves the floor to the starting balance is capped by that floor,**
+  not by the higher one it replaces.
+- **Under a balance drawdown, tonight's floor follows the closed balance,** in the
+  warning and on the equity chart, not open profit.
+- **An exercise fee charged at settlement appears in its round trip's P&L by Greek.**
+- **Short share trades show the stock-borrow fees they paid,** in fees, net and
+  return.
+- **A stock split no longer reads as a 50% loss** in realized volatility, beta or
+  historical VaR. Splits given with `--corporate-actions` are restated; an undeclared
+  one is left out and named in `suspected_splits`.
+- **The chance of touching a price today** gives an AM expiry's last night its share
+  of variance, and skips an expiry that settles before trading resumes.
+- **An AM series past its last trade** no longer blanks the implied moves and event
+  volatility around it.
+- **`--american-model bs2002` near its limit.** Contracts near the formula's boundary
+  limit, where it missed up to 42% of the early exercise premium in our checks, are
+  priced on the tree. A run recorded with this model can therefore verify differently.
+- **Fitted interest rates come with their standard error** (`rate_stderr`), and the
+  terminal marks an uncertain one as approximate.
+- **Model-free IV is marked partial** when a stock's borrow cost or yield is beyond
+  what the early-exercise correction can use.
+
+#### Feeds and recordings
+
+- **A refused Cboe feed says so and waits.** When Cboe refuses a client, openportd
+  says what is wrong, honours `Retry-After` and backs off for up to 30 minutes instead
+  of asking every few seconds. Each feed error is printed once on stderr, not on every
+  retry.
+- **No dates from 1970.** Times in the API are null until the first data arrives.
+- **Recordings across an outage or a night.** A day with no data leaves no file,
+  `--recordings` skips empty ones made earlier, and two files of the same date are
+  named instead of one silently winning.
+- **Failover leaves a dead backup** at the main feed's first fresh update.
+- **Databento after a reconnect.** Instrument IDs from before are forgotten, and
+  definitions and open interest are requested again.
+- **A failed tastytrade chain or token refresh no longer drops the stream.**
+- **A recording cut short replays up to the cut,** then reports it.
+- **Imports and `--compact-journals` work on drives without hard links** (exFAT), and
+  keep a finished file that cannot be published.
+- **`--am-settlement cboe` prints a failed fetch once,** with how to settle by hand.
+- **An expired Schwab login is named,** and retried every 5 to 30 minutes.
+- **Massive snapshots without the underlying's time** no longer leave unchanged quotes
+  stale.
+- **A priced Schwab or Tradier option without a time is left out,** where it used to
+  fail the whole snapshot.
+- **Expired contracts leave new recording files,** which hold at most 500,000
+  contracts each.
+
+#### Server
+
+- **An underlying something still depends on can no longer be removed.** An order's
+  trigger or a running playbook that only watched it was missed. Removing it now
+  answers 409 `UNDERLYING_IN_USE`. After a restart, an account with anything on an
+  underlying the server does not carry gets an `UNDERLYING_NOT_CARRIED` warning, which
+  openportd also prints.
+- **Replay pages answer while a run restarts.** Listings, history and scenario packs
+  waited for the whole run to re-execute. A shutdown during a restart discards the
+  unfinished run.
+- **Pass odds and challenge economics no longer hold up the server.** They share the
+  model-fit worker, and answer 503 `FIT_BUSY` when its queue is full, which the
+  terminal retries.
+- **`chmod 600` is enough to fix a token file.** Its contents now load without another
+  edit.
+- **Half-open connections cannot lock others out.** A client has 10 seconds to send a
+  request header, and at the 512-connection cap a new connection replaces the oldest
+  silent one.
+- **Server directories are hidden from public readers.** Only an admin token, or an
+  open loopback address, is shown where files are kept; stored errors name the file
+  alone for everyone else, live updates included. `directory` in `GET /api/replay` is
+  now optional.
+- **The API reference documents the 400 of `POST /api/sandboxes`.**
+- **The CLI tests pass while another server uses port 8080.**
+
+#### Terminal
+
+- **Editing an order leaves moving prices alone.** The edit dialog sent every field as
+  it was when opened, pulling a trailing stop or walking limit back. It now sends only
+  what you change.
+- **A short disconnect no longer closes an open ticket.** Tickets keep what was typed,
+  their result and their retry ID, and pages keep their last data and say when an
+  update fails.
+- **A walked strategy retries as the same order.** After a lost answer, a moving quote
+  changed the walk's cap and so sent a second order. The same request now goes out
+  until you edit it.
+- **"When SPX crosses" starts from the current price.** The ticket used the spot from
+  when it opened.
+- **A silent connection is noticed.** A live socket that sends nothing for ten seconds
+  is closed and reopened, and the page says so.
+- **A replay's rule alerts appear in the replay.** They were filed under the active
+  live account.
+- **Share trades and exercises are not repeated after a lost answer.** The button
+  stays off and the dialog points to Positions.
+- **Two windows on one symbol keep each other's drawings and Analyze candidates.** The
+  last to save used to erase the other's.
+- **Fractional strikes print as listed.** A 62.5 strike showed as 63 in Exposure,
+  Analysis, Flow and the earnings history.
+- **A first start with a dead feed offers the demo again.** The offer waited for a
+  closed market or a stall that a feed without any data never reports.
+- **No more 1969.** Before any market data, pages say there is none yet instead of
+  showing the clock's zero.
+- **Every page has one top-level heading.** The Trade tabs, Chart and Status had none
+  for screen readers.
+- **Production builds ship no source map.** It added 3.8 MB.
+- **Choosing a page before the symbols load gives a clean address.** It wrote
+  `#//chain`.
+- **Prices such as ".85" are accepted.** They disabled Submit without saying why. The
+  preview's next walk step is now in New York time.
+
+#### Python client and MCP
+
+- **MCP tools refuse arguments they do not take.** Unknown names were dropped, so
+  `flatten(symbol="SPY")` closed the whole account and a `stop_loss` beside the order
+  was lost. Every tool, order and nested model now refuses them by name before
+  anything is sent; `place_order` also takes `walk` and `group`.
+- **An MCP replay start no longer ends a run unasked.** `start_replay`,
+  `replay_from_trade` and `start_scenario_pack` are marked destructive and refuse with
+  `REPLAY_ACTIVE` unless given `replace=true`.
+- **A lost order names its ID.** When an order, share order, copied order or signal
+  times out or loses its answer, the Python exception carries the `client_order_id` or
+  `nonce` it was sent under, so a retry cannot place it twice.
+- **Bots start clean and outlast a restart.** `Runner` no longer delivers a bar that
+  had ended before it started, such as yesterday's last at today's open. It retries
+  dropped reads for about a minute (`read_retries`) and never repeats a command.
+- **`openport-mcp --timeout`.** It sets how long tools wait for openportd;
+  `step_replay` waits at least 180 seconds, since a full day could outlast the fixed
+  30.
+- **The last-hour example runs on every built-in scenario.** It widens its spread when
+  the credit is too small, or says why it cannot trade and stops its replay.
+- **MCP instructions call notes, labels and imported text untrusted data**, not
+  instructions.
+- **Python client 0.3.0.** Install it from the `python-v0.3.0` tag; `python-v0.2.0`
+  lacked methods its README documents.
+
+#### Releases, images and docs
+
+- **A release can no longer go out without its files.** `tools/release.sh --publish`
+  stops before building when the macOS archive cannot be made, and leaves a draft only
+  once every file and `SHA256SUMS` is attached.
+- **`tools/release.sh --deps-dir`** builds static OpenSSL and zstd for the oldest
+  supported macOS from source archives you supply, checked against their checksums.
+- **Release builds run without write access.** Only a separate upload job, which runs
+  no repository code, can change a release, and its Python packages are pinned.
+- **Docker base images are named by digest,** so a rebuild of one commit starts from the
+  same files. Dependabot proposes newer ones.
+- **Images are tested before they are tagged.** Each platform's pushed image must
+  serve its status and page and complete a trade before `latest` moves.
+- **The Compose health check works with `--require-token`.** It probes the public page
+  instead of `/api/status`, which needs the token.
+- **The systemd service stops after five failed starts in five minutes.** The old
+  limit could never be reached, so a broken setup restarted forever.
+- **The website shows no real quotes.** Its tape, screenshots and link card now come
+  from the demo market and say so, and nothing fetches Cboe's data.
+- **The docs say which version they describe** and how to check yours, give the
+  `--web-root` flag 0.5.1 needs, and start new users on the demo market because Cboe
+  has refused OpenPort since 20 November 2026. Two flags that never existed,
+  `--cboe-soq` and `--run-input`, are gone.
+- **The web dev server's critical advisory is closed** (vite 8.3.7,
+  GHSA-p4f5-76q4-ffq7).
 
 ### Providers
 
