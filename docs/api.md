@@ -385,14 +385,16 @@ limit placed and cancelled in an isolated simulated replay.
 
 The [Python package](../python/README.md) has no runtime dependencies. `Client` reads
 analytics and accounts, places paper orders and steps replays on market time.
-Orders get a client ID; bounded HTTP 503 retries reuse it. Optional extras provide
+Orders get a client ID; bounded HTTP 503 retries reuse it, and the exception of a
+timed-out or dropped order carries it for a safe retry. Optional extras provide
 pandas frames, WebSocket ticks and an MCP server using the official 2.x SDK.
 
 The MCP server gives agents the same paper API. Every tool reports market time,
 the provider and its delay, and whether prices are simulated. A failure is an
 error with a code: `UNREACHABLE` when openportd did not answer and nothing was
 sent, `NO_RESPONSE` when a request's answer was lost, so a command may have been
-applied. Writes require
+applied. An argument a tool does not take is refused by name before anything is
+sent, and a replay start ends an active run only with `replace=true`. Writes require
 `OPENPORT_WRITE_TOKEN` and an account name (optional for sandbox tokens). Orders carry an `agent:NAME` tag;
 authenticated token names are recorded as actors on journal transactions, orders
 and fills. Older journal entries show `unknown`.

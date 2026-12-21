@@ -33,8 +33,22 @@ symbol above is an example. `place_order` and `preview_order` generate a UUID
 reusing the same body and ID: after the server's `Retry-After` seconds (at most 10;
 a full command inbox sends 1), or else after 0.1, 0.2 and 0.4 seconds. Other HTTP failures
 raise `ApiError`, carrying `status`, `code` / `reason_code`, and the server's
-`actual`, `limit` and `scope`. Transport failures are not retried. If retrying an
-order after an uncertain response, supply the original ID and identical terms.
+`actual`, `limit` and `scope`. Transport failures are not retried: a timeout, a
+dropped connection or an unreadable answer raises its usual Python exception.
+
+After one of those, or an `ApiError` with a 5xx status, a command may have been
+applied. The exception of a command sent under an ID names it in its text and as an
+attribute, whether you gave the ID or the client made it up: `client_order_id` for
+`place_order`, `place_stock_order` and `copy_order`, `nonce` for `send_signal`.
+Repeat the command with that ID and identical terms, and it is applied once:
+
+```python
+try:
+    result = client.place_order(order)
+except OSError as error:  # a timeout or a lost connection
+    result = client.place_order(order, client_order_id=error.client_order_id)
+```
+
 Other writes do not have the order endpoint's idempotency guarantee.
 
 Results are dictionaries annotated by small `TypedDict`s in `openport.types`.
@@ -108,6 +122,8 @@ can launch the same stdio process:
 
 Store the actual secret in your client's protected environment configuration. It
 is never a tool argument. The installed SDK is MCP 2.x: `MCPServer`, not `FastMCP`.
+`--timeout SECONDS` sets how long a tool waits for openportd (default 30);
+`step_replay`, which plays the replay up to its target, waits at least 180.
 
 Tools include status, symbols, summary, chain, volatility, volatility history,
 surface history, the volatility scanner, exposure, account,
@@ -131,8 +147,23 @@ an account and return `paper: true`; replay writes must name `main`, the isolate
 replay account. Placed and previewed orders carry `agent:NAME`. The authenticated
 token's name is the journal actor; an agent tag is descriptive, not authentication.
 
-Every tool returns its failures as an `error` with a code, never as a bare tool
-error. A refusal keeps the server's evidence beside its code and message: `actual`,
+Orders take every term `POST /api/orders` does, `walk` (a limit that moves toward a
+cap) and `group` (the whole trade an adjustment joins) included. Arguments that do
+not fit a tool's schema are refused as an MCP tool error naming them, and nothing is
+sent. That covers names the tool, the order or anything nested in it does not take:
+`flatten(symbol="SPY")` is an error that points to `underlying`, not a request to
+close the whole account.
+
+`start_replay`, `replay_from_trade` and `start_scenario_pack` refuse with
+`REPLAY_ACTIVE` while a run is active, since a start ends it for good; pass
+`replace=true` to do that. A finished run is read-only and needs no `replace`.
+
+Order notes, labels, names and imported text reach the agent as others wrote them.
+The server's instructions call them untrusted data, never instructions to follow;
+that is guidance to the agent, not a filter.
+
+Past its arguments, every tool returns its failures as an `error` with a code, never
+as a bare tool error. A refusal keeps the server's evidence beside its code and message: `actual`,
 `limit` and `scope` when the server sends them, and `evidence` for the checks that
 give it, so an agent can correct an order without another call.
 `UNREACHABLE` means openportd did not answer before the tool sent anything.
@@ -143,9 +174,10 @@ check before repeating it, or repeat a placed order with its `client_order_id`.
 sending, such as a playbook definition without its `id`.
 
 Each tool carries MCP annotations for clients that decide what to approve: reads,
-previews and what-ifs are read-only; orders, replays, runs, alerts and playbook
-definitions are additive writes; cancelling, flattening, stopping, archiving,
-deleting, modifying an order and replacing a note are destructive. The event
+previews and what-ifs are read-only; orders, replay steps, batch runs, alerts and
+playbook definitions are additive writes; cancelling, flattening, starting or
+stopping a replay, archiving, deleting, modifying an order and replacing a note are
+destructive. The event
 calendar tool reads openportd's own calendar, the same for every account and
 replay, so it takes no account or replay.
 
@@ -158,12 +190,13 @@ does not have any broker or live-trading connection.
 `examples/put_spread.py --account practice` discovers quoted puts, previews a
 vertical and places a paper limit with a bracket. `examples/last_hour.py SCENARIO`
 starts a paused simulated day, steps to 15:00 New York time, places that spread,
-steps to 15:59 and flattens. They use `OPENPORT_URL` (default
+steps to 15:59 and flattens. The spread is the narrowest one that pays enough to
+bracket. When none does, or the session has no such hours (an overnight scenario),
+the last-hour example says so and stops its replay. They use `OPENPORT_URL` (default
 `http://127.0.0.1:8080`) and `OPENPORT_WRITE_TOKEN`. Set the token only when the
 server requires one; leave it unset for a loopback server with open writes, which
 refuses any token it does not know, a placeholder included.
-The last-hour example requires an SPX scenario that spans those times. Quotes,
-liquidity, the plan and session can reject these examples; no result is promised.
+Quotes, liquidity, the plan and session can reject these examples; no result is promised.
 
 From the repository root, create the git-ignored `.venv-py` once with the `dev`
 extra (pytest, jsonschema, pyyaml, pandas, pyarrow, websockets and MCP), then run
@@ -269,8 +302,10 @@ by itself: preview and use stable client IDs in your hooks.
 Live and `for_replay()` clients read existing fills and bars before `on_start`,
 observe new fills once per runner, and emit every bar that closes after that
 read, once a newer observed bar exists, including bars a replay step in a hook
-closes before the first poll. Bars already closed at the start are not emitted. `on_tick`
-receives a status snapshot on each poll or event wakeup. They do not
+closes before the first poll. Bars that had ended by the start are not emitted, by
+the market time the data had reached or, once the feed went quiet, by its clock: a
+runner started before the open never gets yesterday's last bar as today's news.
+`on_tick` receives a status snapshot on each poll or event wakeup. They do not
 fabricate missing bars. Events wake fill reconciliation; REST polling also runs
 when WebSockets are unavailable or disconnected. A burst of events the runner has
 not yet drained drops wake-ups, not the stream. `event_error` retains a streaming
@@ -281,6 +316,12 @@ saved equity/fills in timestamp order and finish, each fill just before the equi
 sample it produced (which names it in `fill`), as a live runner sees them, without
 inventing unavailable historical market bars. `on_stop` runs on cancellation and
 hook errors too.
+
+A read whose connection drops is retried with the client's backoff, up to
+`read_retries` times (default 30, about a minute, so a run outlasts an openportd
+restart); then the run ends with the error, after `on_stop`. The runner never
+repeats a command a hook sends: handle a failed `place_order` in the hook, with the
+ID its exception carries.
 
 `openport.stream.events(url, token=..., account=..., source="live")` yields typed
 v1 `Event` instances, separately from coalescing `ticks()`. It closes on context
@@ -352,7 +393,7 @@ distributions' refuse system-wide installs:
 
 ```sh
 python3 -m venv ~/.venvs/openport
-~/.venvs/openport/bin/pip install "openport-client[mcp] @ git+https://github.com/armanruzgar/openport@python-v0.2.0#subdirectory=python"
+~/.venvs/openport/bin/pip install "openport-client[mcp] @ git+https://github.com/armanruzgar/openport@python-v0.3.0#subdirectory=python"
 ```
 
 Pick extras as from a checkout (`pandas`, `ws`, `mcp`, `arrow`), or none. Scripts

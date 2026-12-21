@@ -100,6 +100,104 @@ def test_retry_waits_the_servers_retry_after(stub, monkeypatch):
     assert sleeps == [1.0, 10.0, 0.4]
 
 
+COMMANDS_WITH_IDS = [
+    (lambda client, **key: client.place_order(quantity=1, **key), "client_order_id"),
+    (lambda client, **key: client.place_stock_order(symbol="SPY", side="buy", shares=1, **key), "client_order_id"),
+    (lambda client, **key: client.copy_order("desk", quantity=1, **key), "client_order_id"),
+    (lambda client, **key: client.send_signal("morning", "secret", **key), "nonce"),
+]
+
+
+@pytest.mark.parametrize("command,field", COMMANDS_WITH_IDS, ids=["place_order", "place_stock_order", "copy_order", "send_signal"])
+def test_a_lost_command_names_the_id_to_retry_it_with(stub, command, field):
+    original = stub.respond
+    received = []
+    def respond(method, target, headers, body):
+        if method == "POST":
+            received.append(body.get("order", body)[field])
+            if len(received) == 1:
+                # The command arrived, then the connection closes without an answer.
+                raise ConnectionAbortedError("synthetic drop")
+        return original(method, target, headers, body)
+    stub.respond = respond
+    client = Client(stub.url, "secret", "main")
+    with pytest.raises(ConnectionError) as lost:
+        command(client)
+    # The client made the ID up, and sent the command only once.
+    assert received == [getattr(lost.value, field)]
+    assert f"{field} {received[0]}" in str(lost.value)
+    try:
+        command(client, **{field: getattr(lost.value, field)})
+    except ApiError:
+        pass  # the stub has no copy or signal route
+    assert received[1] == received[0]
+
+
+def test_a_retry_with_the_id_of_a_timeout_places_one_order(stub):
+    import threading
+    answered = threading.Event()
+    original = stub.respond
+    def respond(method, target, headers, body):
+        answer = original(method, target, headers, body)
+        if len(stub.order_bodies) == 1 and not answered.is_set():
+            answered.wait(5)  # accepted, but answered after the client has given up
+        return answer
+    stub.respond = respond
+    client = Client(stub.url, "secret", "main", timeout=0.2)
+    with pytest.raises(TimeoutError) as lost:
+        client.place_order(quantity=1)
+    answered.set()
+    client.timeout = 5
+    client.place_order(quantity=1, client_order_id=lost.value.client_order_id)
+    assert list(stub.order_bodies) == [lost.value.client_order_id]
+
+
+def lost_answers():
+    import errno
+    from http.client import BadStatusLine, IncompleteRead, RemoteDisconnected
+    from urllib.error import URLError
+    def unreadable(read):
+        try: read()
+        except ValueError as error: return error
+    return [TimeoutError("timed out"), URLError(TimeoutError("timed out")), URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")),
+            ConnectionResetError(errno.ECONNRESET, "Connection reset by peer"), RemoteDisconnected("Remote end closed connection"),
+            BadStatusLine("x"), IncompleteRead(b"{", 9), unreadable(lambda: json.loads("<html>")), unreadable(b"\xff".decode)]
+
+
+@pytest.mark.parametrize("failure", lost_answers(), ids=lambda failure: type(failure).__name__)
+def test_every_kind_of_lost_answer_keeps_its_type_and_names_the_id(monkeypatch, failure):
+    before, errno = str(failure), getattr(failure, "errno", None)
+    def fail(self, request, retries): raise failure
+    monkeypatch.setattr(Client, "_send", fail)
+    with pytest.raises(type(failure)) as lost:
+        Client().place_order(quantity=1)
+    assert lost.value is failure
+    shown = str(failure) + "".join(getattr(failure, "__notes__", []))
+    assert f"sent with client_order_id {failure.client_order_id}" in shown
+    assert before.removesuffix(">") in shown
+    assert getattr(failure, "errno", None) == errno
+
+
+def test_a_lost_read_has_no_id_to_name(monkeypatch):
+    def fail(self, request, retries): raise TimeoutError("timed out")
+    monkeypatch.setattr(Client, "_send", fail)
+    with pytest.raises(TimeoutError) as lost:
+        Client().status()
+    assert str(lost.value) == "timed out" and not vars(lost.value)
+
+
+def test_only_a_server_failure_answer_leaves_the_order_uncertain(stub):
+    client = Client(stub.url, retries=0)
+    stub.failures = [(504, "HTTP_ERROR")]
+    with pytest.raises(ApiError) as gateway:
+        client.place_order(quantity=1)
+    assert gateway.value.client_order_id == stub.requests[-1][3]["client_order_id"] and gateway.value.client_order_id in str(gateway.value)
+    stub.failures = [(422, "BUYING_POWER")]
+    with pytest.raises(ApiError) as refused:
+        client.place_order(quantity=1)
+    assert str(refused.value) == "BUYING_POWER: synthetic rejection"
+
+
 def test_preview_cancel_and_replay_routing(stub):
     client = Client(stub.url, "secret", "practice")
     assert client.preview_order(quantity=1)["max_units_basis"] == "limits"
@@ -304,6 +402,60 @@ def test_last_hour_example_waits_for_replay_preparation(stub, monkeypatch):
     polls = 0
     with pytest.raises(TimeoutError, match="preparing"):
         wait(client, timeout=0)
+
+
+def put_chain(stub, *puts):
+    """Give the synthetic chain these puts: strike, bid, ask, delta."""
+    from conftest import shaped
+    stub.chain["strikes"] = [shaped("ChainRow", strike=strike, call=None,
+                                    put=shaped("OptionQuote", symbol=f"SPXW  261022P0{strike}000", tradable=True, bid=bid, ask=ask, delta=delta))
+                             for strike, bid, ask, delta in puts]
+
+
+@pytest.mark.parametrize("puts,strikes", [
+    ([(4980, 0.30, 0.35, -0.06), (4985, 0.40, 0.45, -0.1), (4990, 0.60, 0.65, -0.14)], (4990, 4980)),  # five wide pays 0.15
+    ([(4980, 0.10, 0.35, -0.06), (4985, 0.40, 0.45, -0.1), (4990, 1.10, 1.20, -0.14)], (4990, 4985)),  # five wide pays enough
+    ([(4985, 0.05, 0.50, -0.1), (4990, 0.60, 0.65, -0.14), (4995, 0.90, 0.95, -0.25)], (4995, 4990)),  # only the next short pays
+])
+def test_put_spread_widens_until_the_credit_leaves_room(stub, monkeypatch, puts, strikes):
+    import runpy
+    from conftest import ROOT, shaped
+    put_chain(stub, *puts)
+    monkeypatch.setattr(Client, "preview_order", lambda self, order: shaped("OrderPreview", decision="ok"))
+    place = runpy.run_path(str(ROOT / "python/examples/put_spread.py"))["place_spread"]
+    place(Client(stub.url, "secret", "main"))
+    legs = stub.requests[-1][3]["legs"]
+    assert [(leg["side"], leg["symbol"]) for leg in legs] == [("sell", f"SPXW  261022P0{strikes[0]}000"), ("buy", f"SPXW  261022P0{strikes[1]}000")]
+
+
+@pytest.mark.parametrize("puts,refusal,reason", [
+    ([(4985, 0.05, 0.10, -0.1), (4990, 0.15, 0.20, -0.14)], None, "credit is too small"),
+    ([(4990, 0.60, 0.65, -0.14)], None, "No quoted put vertical"),
+    ([], "INVALID_REQUEST", "synthetic rejection"),  # as an overnight session refuses 15:00
+])
+def test_last_hour_example_says_why_it_cannot_trade_and_stops_the_replay(stub, monkeypatch, capsys, puts, refusal, reason):
+    import runpy
+    import sys
+    from conftest import ROOT
+    monkeypatch.syspath_prepend(str(ROOT / "python/examples"))
+    monkeypatch.setenv("OPENPORT_URL", stub.url)
+    monkeypatch.delenv("OPENPORT_WRITE_TOKEN", raising=False)
+    monkeypatch.setattr(sys, "argv", ["last_hour.py", "fixture"])
+    put_chain(stub, *puts)
+    original = stub.respond
+    def respond(method, target, headers, body):
+        if method == "PUT" and refusal:
+            stub.failures = [(400, refusal)]
+        status, value = original(method, target, headers, body)
+        if method == "GET" and target == "/api/replay" and value["replay"]:
+            value["replay"]["fast_forwarding"] = False
+        return status, value
+    stub.respond = respond
+    runpy.run_path(str(ROOT / "python/examples/last_hour.py"))["main"]()
+    ended = capsys.readouterr().out.splitlines()[-1]
+    assert ended.startswith("ENDED EARLY: ") and reason in ended
+    assert stub.requests[-1][:2] == ("DELETE", "/api/replay") and stub.replay is None
+    assert not [target for method, target, *_ in stub.requests if method == "POST" and "/orders" in target]
 
 
 def test_bot_replay_example_waits_for_preparation_and_stops_a_failed_run(stub, monkeypatch):

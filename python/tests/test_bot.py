@@ -1,8 +1,10 @@
 # Copyright (c) 2026 OpenPort contributors. MIT License.
 import asyncio
+from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
-from openport import Client
+from openport import ApiError, Client
 from openport.bot import Runner, Strategy
 from conftest import TIME
 
@@ -18,8 +20,14 @@ class Recorder(Strategy):
     def on_stop(self): self.calls.append(("stop",))
 
 
+def market_time(stub, seconds):
+    """Set the time the synthetic market's data has reached."""
+    stub.status["underlyings"][0]["as_of"] = datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000000Z")
+
+
 @pytest.mark.parametrize("replay", [False, True])
 def test_runner_fallback_deduplicates_fills_and_emits_closed_bars(stub, replay):
+    market_time(stub, 90)
     original = stub.respond
     count = 0
     def respond(method, target, headers, body):
@@ -43,7 +51,8 @@ def test_runner_fallback_deduplicates_fills_and_emits_closed_bars(stub, replay):
     # The start saw bars 0 and 60: 0 had closed, 60 was still open and closes later.
     assert [item[2]["t"] for item in strategy.calls if item[0] == "bar"] == [60, 120, 180]
     if replay:
-        assert all(target.startswith("/api/replay/") for _, target, *_ in stub.requests)
+        # Only the replay's own clock is read outside its mirrored routes.
+        assert all(target == "/api/replay" or target.startswith("/api/replay/") for _, target, *_ in stub.requests)
 
 
 def bars(*times):
@@ -66,6 +75,7 @@ def test_runner_delivers_every_bar_that_closes_after_it_starts(stub, polls, deli
             reads += 1
         return status, value
     stub.respond = respond
+    market_time(stub, (polls[0] or [0])[-1] + 30)
     strategy = Recorder()
     runner = Runner(Client(stub.url), strategy, symbols=("SPX",), poll_interval=0.001, use_events=False)
     # The first read is before on_start; each tick reads once more.
@@ -87,12 +97,138 @@ def test_runner_delivers_the_bars_a_replay_step_closes_before_its_first_poll(stu
             value["bars"] = bars(*(range(0, 300, 60) if stepped else [0]))
         return status, value
     stub.respond = respond
+    market_time(stub, 30)
     strategy = Recorder()
     setattr(strategy, hook, lambda *_: strategy.client.step_replay("09:34"))
     runner = Runner(Client(stub.url).for_replay(), strategy, symbols=("SPX",), poll_interval=0.001, use_events=False)
     asyncio.run(runner.run(max_ticks=1))
     assert stepped
     assert [item[2]["t"] for item in strategy.calls if item[0] == "bar"] == [0, 60, 120, 180]
+
+
+DAY = int(datetime(2026, 9, 21, tzinfo=timezone.utc).timestamp())
+CLOSE = DAY + 20 * 3600  # 16:00 in New York
+OPEN = CLOSE + 63000  # 09:30 the next day
+
+
+def run_across(stub, first, second, interval="1m", ticks=1, client=None):
+    """The bars a run delivers that starts on the first candle read and polls the second."""
+    original = stub.respond
+    reads = 0
+    def respond(method, target, headers, body):
+        nonlocal reads
+        status, value = original(method, target, headers, body)
+        if "/candles" in target:
+            value["bars"] = bars(*(second if reads else first))
+            reads += 1
+        return status, value
+    stub.respond = respond
+    strategy = Recorder()
+    asyncio.run(Runner(client or Client(stub.url), strategy, symbols=("SPX",), interval=interval, poll_interval=0.001,
+                       use_events=False).run(max_ticks=ticks))
+    return [item[2]["t"] for item in strategy.calls if item[0] == "bar"]
+
+
+@pytest.mark.parametrize("interval,last", [("1m", CLOSE - 60), ("5m", CLOSE - 300), ("1h", CLOSE - 1800 - 3600), ("1d", CLOSE - 23400)])
+def test_a_bar_that_ended_before_the_start_is_not_new_after_the_next_open(stub, interval, last):
+    # Yesterday's data ran past the bar's end, so only the bars of the new day are news.
+    market_time(stub, CLOSE)
+    after = [OPEN, OPEN + 86400]
+    assert run_across(stub, [last - 86400, last], [last - 86400, last, *after], interval) == [OPEN]
+
+
+def live(stub, monkeypatch, now, delay=900):
+    """A real feed whose own clock reads now."""
+    stub.provider.update(simulated=False, delay_seconds=delay)
+    monkeypatch.setattr("openport.bot.time", SimpleNamespace(time=lambda: now + delay))
+
+
+@pytest.mark.parametrize("started,delivered", [
+    (OPEN - 1800, [OPEN]),  # before today's open: yesterday's last bar ended long ago
+    (CLOSE + 75, [OPEN]),  # a minute after it ended
+    (CLOSE + 50, [CLOSE, OPEN]),  # while it was open
+])
+def test_a_quiet_feeds_last_bar_ends_by_its_clock(stub, monkeypatch, started, delivered):
+    # The last quote came at 16:00:20 and none follows it to end the 16:00 bar.
+    market_time(stub, CLOSE + 20)
+    live(stub, monkeypatch, started)
+    assert run_across(stub, [CLOSE - 60, CLOSE], [CLOSE - 60, CLOSE, OPEN, OPEN + 60]) == delivered
+
+
+def test_a_late_feed_still_delivers_the_bar_its_data_had_not_closed(stub, monkeypatch):
+    # Within the session the data runs behind the feed's clock: the bar closes after the start.
+    market_time(stub, OPEN + 40)
+    live(stub, monkeypatch, OPEN + 70)
+    assert run_across(stub, [OPEN], [OPEN, OPEN + 60, OPEN + 120]) == [OPEN, OPEN + 60]
+
+
+def test_stored_bars_are_history_before_the_first_data(stub, monkeypatch):
+    # openportd has just started: yesterday's stored bars, and no market time yet.
+    stub.status["underlyings"][0]["as_of"] = None
+    live(stub, monkeypatch, OPEN + 5)
+    assert run_across(stub, [CLOSE - 60, CLOSE], [CLOSE - 60, CLOSE, OPEN, OPEN + 60]) == [OPEN]
+
+
+def test_a_replay_paused_between_sessions_ends_bars_by_its_own_clock(stub):
+    client = Client(stub.url).for_replay()
+    client.start_replay(scenario="fixture")
+    stub.replay["settled_through"] = datetime.fromtimestamp(CLOSE + 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    market_time(stub, CLOSE + 20)
+    assert run_across(stub, [CLOSE - 60, CLOSE], [CLOSE - 60, CLOSE, OPEN, OPEN + 60], client=client) == [OPEN]
+
+
+def dropping(stub, dropped, matches):
+    """Close the connection without an answer on the next `dropped` requests that match."""
+    original = stub.respond
+    seen = []
+    def respond(method, target, headers, body):
+        if matches(method, target) and len(seen) < dropped:
+            seen.append((method, target))
+            raise ConnectionAbortedError("synthetic drop")
+        return original(method, target, headers, body)
+    stub.respond = respond
+    return seen
+
+
+@pytest.mark.parametrize("route", ["/status", "/fills", "/candles"])
+def test_a_dropped_read_is_retried_with_backoff(stub, monkeypatch, route):
+    seen = dropping(stub, 3, lambda method, target: route in target)
+    delays = []
+    async def sleep(delay): delays.append(delay)
+    monkeypatch.setattr("openport.bot.asyncio.sleep", sleep)
+    strategy = Recorder()
+    asyncio.run(Runner(Client(stub.url), strategy, symbols=("SPX",), poll_interval=0.001, use_events=False).run(max_ticks=2))
+    assert len(seen) == 3
+    assert delays == [0.1, 0.2, 0.4]
+    assert len([c for c in strategy.calls if c[0] == "tick"]) == 2 and strategy.calls[-1] == ("stop",)
+
+
+def test_read_retries_are_limited_and_the_run_still_cleans_up(stub):
+    seen = dropping(stub, 1000, lambda method, target: "/status" in target)
+    strategy = Recorder()
+    with pytest.raises(OSError):
+        asyncio.run(Runner(Client(stub.url, backoff=0), strategy, use_events=False, read_retries=4).run())
+    assert len(seen) == 5
+    assert strategy.calls == [("start",), ("stop",)]
+    with pytest.raises(ValueError, match="read_retries"):
+        Runner(Client(stub.url), strategy, read_retries=-1)
+
+
+def test_a_refusal_is_not_retried_as_a_dropped_read(stub):
+    stub.failures = [(403, "TOKEN_REQUIRED")]
+    with pytest.raises(ApiError):
+        asyncio.run(Runner(Client(stub.url), Recorder(), use_events=False).run(max_ticks=1))
+    assert len(stub.requests) == 1
+
+
+def test_a_command_from_a_hook_is_never_repeated(stub):
+    seen = dropping(stub, 1000, lambda method, target: method == "POST")
+    class Trader(Recorder):
+        def on_tick(self, tick): self.client.place_order(quantity=1, client_order_id="entry-1")
+    with pytest.raises(OSError) as lost:
+        asyncio.run(Runner(Client(stub.url), Trader(), use_events=False).run(max_ticks=1))
+    assert len(seen) == 1
+    assert lost.value.client_order_id == "entry-1"
 
 
 def test_runner_history_walks_recorded_rows_and_always_stops(stub):

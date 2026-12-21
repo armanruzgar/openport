@@ -6,7 +6,8 @@ import hashlib
 import hmac
 import time
 import uuid
-from urllib.error import HTTPError
+from http.client import HTTPException
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
@@ -37,6 +38,29 @@ class ApiError(Exception):
         self.limit = error.get("limit")
         self.scope = error.get("scope")
         super().__init__(f"{self.code}: {error.get('message', f'HTTP {status}')}")
+
+
+def _name_sent_id(error: Exception, body: JSON | None) -> None:
+    """Put the ID a command was sent under (an order's client_order_id, a signal's nonce) on a
+    failure that leaves its outcome unknown, as an attribute and in its text. It keeps its type."""
+    order = body.get("order", body) if isinstance(body, dict) else None
+    if not isinstance(order, dict) or isinstance(error, ApiError) and error.status < 500:
+        return
+    for field in ("client_order_id", "nonce"):
+        if field not in order:
+            continue
+        setattr(error, field, order[field])
+        text = f"; sent with {field} {order[field]}"
+        # urllib wraps a failed connection and prints the failure's own text.
+        cause = error.reason if isinstance(error, URLError) and isinstance(error.reason, Exception) else error
+        if getattr(cause, "strerror", None):
+            cause.strerror += text
+        elif isinstance(cause, UnicodeDecodeError):
+            cause.reason += text
+        else:
+            cause.args = (f"{cause}{text}", *cause.args[1:])
+        if text not in str(error) and hasattr(error, "add_note"):
+            error.add_note(text[2:])  # IncompleteRead prints only its byte counts
 
 
 def sign_signal(secret: str, timestamp: str | int, method: str, target: str, body: bytes) -> str:
@@ -100,7 +124,13 @@ class Client:
             headers["X-OpenPort-Signature"] = "sha256=" + sign_signal(
                 signal_secret, stamp, method, parts.path + ("?" + parts.query if parts.query else ""), data or b"")
         request = Request(url, data=data, method=method, headers=headers)
-        retries = self.retries if retry else 0
+        try:
+            return self._send(request, self.retries if retry else 0)
+        except (ApiError, OSError, HTTPException, ValueError) as error:
+            _name_sent_id(error, body)
+            raise
+
+    def _send(self, request: Request, retries: int):
         for attempt in range(retries + 1):
             try:
                 with self._opener.open(request, timeout=self.timeout) as response:

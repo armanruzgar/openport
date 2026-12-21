@@ -3,7 +3,7 @@
 import argparse
 import os
 import time
-from openport import Client
+from openport import ApiError, Client
 from put_spread import place_spread
 
 def wait_until_ready(client, timeout=60):
@@ -33,6 +33,9 @@ def main():
         print("SIMULATED SCENARIO:", client.step_replay("15:59"))
         print("PAPER FLATTEN:", replay.flatten())
         print("PAPER TRADES:", replay.trades())
+    except (ApiError, ValueError) as error:
+        # A session without these hours, no spread worth placing or a refused order.
+        print("ENDED EARLY:", error)
     finally:
         client.stop_replay()
 

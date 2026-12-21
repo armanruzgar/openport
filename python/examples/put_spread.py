@@ -15,15 +15,21 @@ def place_spread(client, symbol="SPX"):
     puts = [row for row in chain["strikes"] if row.get("put") and row["put"].get("tradable")
             and row["put"].get("delta") is not None and (row["put"].get("bid") or 0) > 0
             and (row["put"].get("ask") or 0) > 0]
-    pairs = [(short, long) for short in puts for long in puts if long["strike"] < short["strike"]]
-    if not pairs:
+    if len(puts) < 2:
         raise ValueError("No quoted put vertical available")
-    short, long = min(pairs, key=lambda pair: (abs(pair[0]["put"]["delta"] + 0.15), pair[0]["strike"] - pair[1]["strike"]))
-    credit = Decimal(str(short["put"]["bid"])) - Decimal(str(long["put"]["ask"]))
+    def credit_of(short, long):
+        return Decimal(str(short["put"]["bid"])) - Decimal(str(long["put"]["ask"]))
+    # The short put nearest 0.15 delta, with the narrowest long below it that leaves room for
+    # the brackets; a quiet day needs a wider spread, or the next short.
+    shorts = sorted(puts, key=lambda row: abs(row["put"]["delta"] + 0.15))
+    longs = sorted(puts, key=lambda row: row["strike"], reverse=True)
+    short, long = next(((short, long) for short in shorts for long in longs
+                        if long["strike"] < short["strike"] and credit_of(short, long) > Decimal("0.20")), (None, None))
+    if short is None:
+        raise ValueError("Displayed spread credit is too small for this bracket example at every quoted width")
+    credit = credit_of(short, long)
     def price(value):
         return str((value / Decimal("0.10")).to_integral_value(rounding=ROUND_CEILING) * Decimal("0.10"))
-    if credit <= Decimal("0.20"):
-        raise ValueError("Displayed spread credit is too small for this bracket example")
     order = {"client_order_id": str(uuid.uuid4()), "quantity": 1, "type": "limit", "time_in_force": "day",
              "limit_price": price(-credit), "legs": [{"symbol": short["put"]["symbol"], "side": "sell"},
                                                      {"symbol": long["put"]["symbol"], "side": "buy"}],

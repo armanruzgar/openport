@@ -20,6 +20,18 @@ def test_readme_installs_the_current_version_from_its_tag():
     assert "pip install openport-client" not in readme, "The client is not on PyPI"
 
 
+def test_the_client_has_every_method_the_readme_documents():
+    # The README of a tag documents that tag's client: python-v0.2.0's lacked some of them.
+    from openport import Client
+    readme = (ROOT / "python/README.md").read_text()
+    table = readme.split("| Methods | HTTP routes |\n", 1)[1].split("\n\n", 1)[0]
+    parity = readme.split("Client parity includes ", 1)[1].split(".\n", 1)[0]
+    named = [cell for row in table.splitlines()[1:] for cell in re.findall(r"`(\w+)[`(]", row.split("|")[1])]
+    named += re.findall(r"`(\w+)[`(]", parity) + re.findall(r"\bclient\.(\w+)\(", readme)
+    assert {"place_order", "subscribe", "notification_history", "step_replay", "verify_replay"} <= set(named)
+    assert [name for name in named if not callable(getattr(Client, name, None))] == []
+
+
 def test_no_install_metadata_is_tracked():
     # An editable install writes *.egg-info beside the sources. A tracked copy goes stale
     # and shows a phantom distribution to anything that puts src on sys.path, as pytest does.
