@@ -4,10 +4,9 @@
 
 [![OpenPort, the open-source options trading simulator: practise prop-style evaluations on option chains, with analytics you can check](site/social-preview.png)](https://openport.markets/)
 
-> **This page and `docs/` describe openport 0.6.0**, the version Homebrew and the
-> [releases page](https://github.com/armanruzgar/openport/releases) install. The published
-> Docker image is still 0.5.1 until 0.6.0's is up; `docker build -t openport .` builds
-> 0.6.0. `openportd --version` prints the version you have (with Docker,
+> **This page and `docs/` describe openport 0.6.0**, the version Homebrew, Docker and the
+> [releases page](https://github.com/armanruzgar/openport/releases) install.
+> `openportd --version` prints the version you have (with Docker,
 > `docker run --rm ghcr.io/armanruzgar/openport --version`);
 > 0.5.1's documentation is [at its tag](https://github.com/armanruzgar/openport/tree/v0.5.1).
 >

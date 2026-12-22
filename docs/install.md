@@ -5,10 +5,9 @@ Install it with Homebrew on macOS, with Docker, from a release
 archive or from source. [Configuration](configuration.md) lists the providers and
 the main flags; `openportd --help` lists every flag.
 
-These docs describe openport 0.6.0, the version Homebrew and the
-[releases page](https://github.com/armanruzgar/openport/releases) install. The published
-Docker image is still 0.5.1 until 0.6.0's is up; build 0.6.0's with
-`docker build -t openport .`. To see which you have, run `openportd --version`, or
+These docs describe openport 0.6.0, the version Homebrew, Docker and the
+[releases page](https://github.com/armanruzgar/openport/releases) install. To see which
+you have, run `openportd --version`, or
 `docker run --rm ghcr.io/armanruzgar/openport --version`;
 [0.5.1's docs](https://github.com/armanruzgar/openport/tree/v0.5.1/docs) are at its tag.
 
